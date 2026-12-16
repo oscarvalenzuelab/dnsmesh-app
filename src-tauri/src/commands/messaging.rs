@@ -2,6 +2,7 @@
 //! drives polls via the Refresh button or a `setInterval`.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -66,14 +67,24 @@ pub async fn send_message(
     args: SendMessageArgs,
     state: State<'_, AppState>,
 ) -> CommandResult<SendMessageResult> {
-    let guard = state.active.read().await;
-    let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
-    if !active.publish_configured {
-        return Err(CommandError::new(
-            "publish_unconfigured",
-            "send requires a configured publish (TSIG) destination — open Settings to add one",
-        ));
-    }
+    // Copy what the send needs and release the lock before touching the
+    // network. Holding it across a slow publish made lock and identity
+    // switch wait for the whole send.
+    let (client, domain, claim_via) = {
+        let guard = state.active.read().await;
+        let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
+        if !active.publish_configured {
+            return Err(CommandError::new(
+                "publish_unconfigured",
+                "send requires a configured publish (TSIG) destination — open Settings to add one",
+            ));
+        }
+        (
+            Arc::clone(&active.client),
+            active.domain.clone(),
+            active.claim_via.clone(),
+        )
+    };
     if args.recipient_username.trim().is_empty() {
         return Err(CommandError::new(
             "validation",
@@ -84,10 +95,9 @@ pub async fn send_message(
     // `build_send_provider_list` for the own-zone-always rationale.
     // Same-zone sends pay a redundant own-zone claim that the
     // receiver's replay cache dedupes; cheaper than branching.
-    let provider_zones = build_send_provider_list(&active.claim_via, &active.domain);
+    let provider_zones = build_send_provider_list(&claim_via, &domain);
     let providers: Vec<&str> = provider_zones.iter().map(String::as_str).collect();
-    let sent = active
-        .client
+    let sent = client
         .send_message_with_claim(
             &args.recipient_username,
             args.plaintext.as_bytes(),
@@ -110,17 +120,17 @@ pub async fn send_message(
     let own_zone_failed = sent
         .claim_failures
         .iter()
-        .any(|f| f.provider_zone == active.domain);
+        .any(|f| f.provider_zone == domain);
     let opportunistic: Vec<String> = sent
         .claim_failures
         .iter()
-        .filter(|f| f.provider_zone != active.domain)
+        .filter(|f| f.provider_zone != domain)
         .map(|f| f.provider_zone.clone())
         .collect();
 
     if own_zone_failed {
         tracing::warn!(
-            zone = active.domain.as_str(),
+            zone = domain.as_str(),
             "own-zone claim failed; this message may not be discoverable",
         );
     }
@@ -136,7 +146,7 @@ pub async fn send_message(
     Ok(SendMessageResult {
         msg_id_hex: hex::encode(sent.msg_id),
         undiscoverable_via: if own_zone_failed {
-            vec![active.domain.clone()]
+            vec![domain.clone()]
         } else {
             Vec::new()
         },
@@ -188,11 +198,17 @@ impl From<InboxMessage> for InboxMessageView {
 /// own zone.
 #[tauri::command]
 pub async fn receive_messages(state: State<'_, AppState>) -> CommandResult<Vec<InboxMessageView>> {
-    let guard = state.active.read().await;
-    let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
-    let mut messages = active.client.receive_messages().await?;
-    for provider in &active.claim_via {
-        match active.client.receive_via_claim(provider).await {
+    // A full walk can take many seconds. Holding the read lock for all of
+    // it made lock, unlock and identity switch queue behind the poll, and
+    // tokio's fair RwLock then held every later reader behind that writer.
+    let (client, claim_via) = {
+        let guard = state.active.read().await;
+        let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
+        (Arc::clone(&active.client), active.claim_via.clone())
+    };
+    let mut messages = client.receive_messages().await?;
+    for provider in &claim_via {
+        match client.receive_via_claim(provider).await {
             Ok(mut more) => messages.append(&mut more),
             Err(e) => {
                 tracing::warn!(
