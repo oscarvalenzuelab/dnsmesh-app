@@ -121,14 +121,11 @@ pub async fn refresh_network(state: State<'_, AppState>) -> CommandResult<Refres
     active.refreshable_reader.replace(new_inner);
 
     let trimmed: Vec<String> = resolvers_for_log
-        .as_ref()
-        .map(|list| {
-            list.iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+        .iter()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
     let (addresses, source) = if trimmed.is_empty() {
         (
             WELL_KNOWN_RESOLVERS
