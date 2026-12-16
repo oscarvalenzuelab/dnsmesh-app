@@ -12,18 +12,23 @@ const server = await createServer({
 after(() => server.close());
 const { api } = await server.ssrLoadModule("/src/lib/api.ts");
 const { activeIdentity } = await server.ssrLoadModule("/src/lib/stores/identity.ts");
-const { inbox, clearInbox, hydrateInbox, pollInbox, markRead } =
+const { inbox, inboxError, clearInbox, deleteMessages, hydrateInbox, pollInbox, markRead } =
   await server.ssrLoadModule("/src/lib/stores/inbox.ts");
+
+const pulled = (...ids) => ({
+  messages: ids.map((msg_id_hex) => ({ msg_id_hex })),
+  save_error: null,
+});
 
 beforeEach(() => {
   clearInbox();
   activeIdentity.set({ username: "alice" });
-  api.inboxAppend = async (rows) => ({ appended: rows.length });
+  api.inboxLoad = async () => [];
 });
 
 test("overlapping polls share a pull and empty results leave subscribers idle", async () => {
   let pulls = 0;
-  api.receiveMessages = async () => { pulls++; return []; };
+  api.receiveMessages = async () => { pulls++; return pulled(); };
   let calls = 0;
   const unsubscribe = inbox.subscribe(() => calls++);
   await Promise.all([pollInbox(), pollInbox(), pollInbox()]);
@@ -36,7 +41,7 @@ test("a slow disk load cannot overwrite a fresh batch", async () => {
   const disk = Promise.withResolvers();
   api.inboxLoad = () => disk.promise;
   api.receiveMessages = async () =>
-    ["old", "a", "b", "b"].map((msg_id_hex) => ({ msg_id_hex }));
+    pulled("old", "a", "b", "b");
   const load = hydrateInbox();
   const poll = pollInbox();
   await new Promise((resolve) => setImmediate(resolve));
@@ -46,16 +51,53 @@ test("a slow disk load cannot overwrite a fresh batch", async () => {
   assert.equal(get(inbox)[2].read, true);
 });
 
-test("reopening the same identity discards the old pull and allows a new one", async () => {
+test("a pull that outlives a lock still shows its messages after reopening", async () => {
   const delayed = Promise.withResolvers();
   api.receiveMessages = () => delayed.promise;
   const old = pollInbox();
   clearInbox();
-  api.receiveMessages = async () => [{ msg_id_hex: "new" }];
+  api.receiveMessages = async () => pulled("new");
   assert.equal(await pollInbox(), 1);
-  delayed.resolve([{ msg_id_hex: "stale" }]);
+  // The backend saved the old pull's message, so it is on disk by now.
+  api.inboxLoad = async () => [{ msg_id_hex: "new" }, { msg_id_hex: "late" }];
+  delayed.resolve(pulled("late"));
   assert.equal(await old, 0);
-  assert.deepEqual(get(inbox).map((r) => r.msg_id_hex), ["new"]);
+  assert.deepEqual(get(inbox).map((r) => r.msg_id_hex), ["new", "late"]);
+});
+
+test("a pull that outlives an identity switch leaves the new inbox alone", async () => {
+  const delayed = Promise.withResolvers();
+  api.receiveMessages = () => delayed.promise;
+  const old = pollInbox();
+  clearInbox();
+  activeIdentity.set({ username: "bob" });
+  api.inboxLoad = async () => [{ msg_id_hex: "for-bob" }];
+  delayed.resolve(pulled("for-alice"));
+  assert.equal(await old, 0);
+  assert.deepEqual(get(inbox).map((r) => r.msg_id_hex), ["for-bob"]);
+});
+
+test("a message deleted during a check does not come back", async () => {
+  const delayed = Promise.withResolvers();
+  api.receiveMessages = () => delayed.promise;
+  api.inboxDelete = async () => {};
+  // The backend saves before the check ends, so a reload can show it early.
+  api.inboxLoad = async () => [{ msg_id_hex: "aa" }, { msg_id_hex: "bb" }];
+  const poll = pollInbox();
+  await hydrateInbox();
+  await deleteMessages(["AA"]);
+  delayed.resolve(pulled("aa", "bb"));
+  await poll;
+  assert.deepEqual(get(inbox).map((r) => r.msg_id_hex), ["bb"]);
+  await hydrateInbox();
+  assert.deepEqual(get(inbox).map((r) => r.msg_id_hex), ["bb"]);
+});
+
+test("messages that could not be saved are shown with a warning", async () => {
+  api.receiveMessages = async () => ({ ...pulled("a"), save_error: "disk full" });
+  assert.equal(await pollInbox(), 1);
+  assert.deepEqual(get(inbox).map((r) => r.msg_id_hex), ["a"]);
+  assert.equal(get(inboxError), "disk full");
 });
 
 test("100 read receipts produce one store update and one persistence call", async () => {

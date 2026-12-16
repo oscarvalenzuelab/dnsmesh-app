@@ -3,7 +3,7 @@
 // (the SDK replay cache returns each message only once).
 
 import { writable, get } from "svelte/store";
-import { api, type InboxRow, type InboxMessageView } from "$lib/api";
+import { api, type InboxRow } from "$lib/api";
 import { activeIdentity } from "$lib/stores/identity";
 
 export const inbox = writable<InboxRow[]>([]);
@@ -32,6 +32,13 @@ const AUTO_REFRESH_FAILURE_THRESHOLD = 2;
 let session = 0;
 let pendingLoad: Promise<void> | null = null;
 let pendingPoll: Promise<number> | null = null;
+// Ids deleted since unlock. A check or disk load that started before the
+// delete can still return them.
+const deleted = new Set<string>();
+
+function withoutDeleted<T extends { msg_id_hex: string }>(rows: T[]): T[] {
+  return rows.filter((r) => !deleted.has(r.msg_id_hex.toLowerCase()));
+}
 
 function isCurrent(start: number, username: string): boolean {
   return session === start && get(activeIdentity)?.username === username;
@@ -46,7 +53,9 @@ export function hydrateInbox(): Promise<void> {
   inboxError.set(null);
   const load = api.inboxLoad().then(
     (rows) => {
-      if (pendingLoad === load && isCurrent(start, username)) inbox.set(rows);
+      if (pendingLoad === load && isCurrent(start, username)) {
+        inbox.set(withoutDeleted(rows));
+      }
     },
     (err) => {
       if (pendingLoad === load && isCurrent(start, username)) {
@@ -75,29 +84,35 @@ export function pollInbox(): Promise<number> {
 async function pullMessages(start: number, username: string): Promise<number> {
   inboxError.set(null);
   try {
-    const fresh = await api.receiveMessages();
-    if (!isCurrent(start, username)) return 0;
+    const { messages: fresh, save_error } = await api.receiveMessages();
+    // The backend has already saved these to the inbox of the identity the
+    // check started with. After a lock or switch, the list on screen may
+    // have loaded before that save, so load it again.
+    if (!isCurrent(start, username)) {
+      if (fresh.length) await hydrateInbox();
+      if (save_error) inboxError.set(save_error);
+      return 0;
+    }
     if (!fresh.length) {
       onPollSuccess();
       return 0;
     }
 
-    const rows = fresh.map(toPersisted);
-    const result = await api.inboxAppend(rows);
     // Let a concurrent disk snapshot land before merging new messages.
     while (isCurrent(start, username) && pendingLoad) await pendingLoad;
     if (!isCurrent(start, username)) return 0;
     const existing = get(inbox);
     const seen = new Set(existing.map((m) => m.msg_id_hex));
     const additions: InboxRow[] = [];
-    for (const row of rows) {
+    for (const row of withoutDeleted(fresh)) {
       if (seen.has(row.msg_id_hex)) continue;
       seen.add(row.msg_id_hex);
       additions.push({ ...row, read: false });
     }
     if (additions.length) inbox.set([...additions.reverse(), ...existing]);
     onPollSuccess();
-    return result.appended;
+    if (save_error) inboxError.set(save_error);
+    return new Set(fresh.map((m) => m.msg_id_hex)).size;
   } catch (err) {
     if (!isCurrent(start, username)) return 0;
     inboxError.set(formatError(err));
@@ -167,10 +182,8 @@ export async function deleteMessages(msgIdHexes: string[]): Promise<boolean> {
   inboxError.set(null);
   try {
     await api.inboxDelete(msgIdHexes);
-    const drop = new Set(msgIdHexes.map((id) => id.toLowerCase()));
-    inbox.update((rows) =>
-      rows.filter((r) => !drop.has(r.msg_id_hex.toLowerCase())),
-    );
+    for (const id of msgIdHexes) deleted.add(id.toLowerCase());
+    inbox.update(withoutDeleted);
     return true;
   } catch (err) {
     inboxError.set(formatError(err));
@@ -184,22 +197,12 @@ export function clearInbox(): void {
   session++;
   pendingLoad = null;
   pendingPoll = null;
+  deleted.clear();
   inbox.set([]);
   inboxError.set(null);
   consecutiveFailures = 0;
   autoRefreshFired = false;
   inboxStaleNetwork.set(false);
-}
-
-function toPersisted(m: InboxMessageView) {
-  return {
-    sender_signing_pk_hex: m.sender_signing_pk_hex,
-    msg_id_hex: m.msg_id_hex,
-    timestamp: m.timestamp,
-    plaintext_utf8: m.plaintext_utf8,
-    plaintext_bytes: m.plaintext_bytes,
-    sender_label: m.sender_label,
-  };
 }
 
 function formatError(err: unknown): string {

@@ -15,7 +15,10 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
-SDK pin moves to `dnsmesh-rs` `a7ea0db`.
+## [0.1.0-alpha.13] - 2026-12-16 - checks take seconds
+
+SDK pin moves to `dnsmesh-rs` `a7ea0db`, which also updates the DNS library
+to hickory 0.26.2.
 
 ### Fixed
 
@@ -25,6 +28,8 @@ SDK pin moves to `dnsmesh-rs` `a7ea0db`.
 - Locking, unlocking and switching identity no longer wait for a message
   check or a send to finish.
 - Checks no longer pile up when one takes longer than the polling interval.
+- Messages picked up by a check are no longer lost when you lock the app,
+  switch identity or change publish settings before it finishes.
 
 ## [0.1.0-alpha.12] - 2026-07-31 - failures explain themselves
 

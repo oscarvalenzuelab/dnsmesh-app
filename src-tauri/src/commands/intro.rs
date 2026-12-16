@@ -224,7 +224,7 @@ pub async fn intro_block(
 /// [`crate::commands::messaging::InboxMessageView::from`] — kept
 /// inline rather than going through that intermediate so the intro
 /// flow doesn't pull a different module's view shape.
-fn persisted_from(m: &dnsmesh_client::InboxMessage) -> PersistedInboxMessage {
+pub(crate) fn persisted_from(m: &dnsmesh_client::InboxMessage) -> PersistedInboxMessage {
     PersistedInboxMessage {
         sender_signing_pk_hex: hex::encode(m.sender_signing_pk),
         msg_id_hex: hex::encode(m.msg_id),
