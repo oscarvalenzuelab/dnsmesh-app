@@ -1,6 +1,6 @@
 # Group chats
 
-Status: waiting for approval. Tracks DNSMeshProtocol#77.
+Status: approved on 2026-12-16. Tracks DNSMeshProtocol#77.
 
 ## Why
 
@@ -80,7 +80,7 @@ address. Group messages add:
 
 | field | meaning |
 |---|---|
-| `g` | group id, 16 random bytes |
+| `g` | group id, 16 bytes, a hash of the owner's signing key and a random number |
 | `gk` | kind: `msg`, `list`, `ack`, `ask`, `leave` |
 | `gv` | version of the member list the sender has |
 | `gm` | id of this group message, the same in every copy |
@@ -96,8 +96,11 @@ message.
 A `list` message holds the group name, the version, and for each member the
 address and both public keys. It goes to one person at a time like any message.
 
-- The first `list` you accept fixes who runs the group, by their signing key.
-  After that only lists from that key count, and only with a higher version.
+- The random number behind the group id is in every list. Only the person whose
+  key and number give that id can send lists for the group, and only a higher
+  version counts. No member can pretend to run it.
+- Each member has the version they were added in. Someone who left ignores lists
+  that still have them from before, and sees a later one as a new invite.
 - Keys come from the list. If you already have that address as a contact with
   other keys, the app keeps yours, warns you, and does not send to that person
   in this group until you sort it out.
@@ -126,9 +129,10 @@ address and both public keys. It goes to one person at a time like any message.
   once an hour, and gets the list back.
 - The owner sees a lower version from a current member: their app sends that
   person the list.
-- You get a message from someone who is not in your list: it is held, the app
-  asks for the list, and the message shows once the list has that person. Held
-  messages are dropped after a day.
+- You get a message from someone who is not in your list and who has a newer
+  list than you: it is held, the app asks for the list, and the message shows
+  once the list has that person. Held messages are dropped after a day. If their
+  list is not newer than yours, they were removed and the message is dropped.
 - You leave: your app tells everyone. Their apps stop sending to you, and the
   owner's app makes it official with a new list.
 - The owner closes the group: a last list with no members. The chat stays,
