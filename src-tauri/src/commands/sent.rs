@@ -258,7 +258,7 @@ mod tests {
         write_rows(&path, &TEST_KEY, &rows).unwrap();
         let loaded = load_rows(&path, &TEST_KEY).unwrap();
         assert_eq!(loaded.len(), 2);
-        assert_eq!(loaded[1].recipient_username, "carol");
+        assert_eq!(loaded[1].recipient, "carol");
     }
 
     /// The reason this moved out of localStorage.
@@ -295,7 +295,8 @@ mod tests {
     /// addresses. An unreadable row would be dropped on the next rewrite.
     #[test]
     fn rows_with_the_old_recipient_field_still_load() {
-        let old = r#"{"msg_id_hex":"00","recipient_username":"bob","timestamp":1,"plaintext_utf8":"hi"}"#;
+        let old =
+            r#"{"msg_id_hex":"00","recipient_username":"bob","timestamp":1,"plaintext_utf8":"hi"}"#;
         let row: SentRow = serde_json::from_str(old).unwrap();
         assert_eq!(row.recipient, "bob");
     }
