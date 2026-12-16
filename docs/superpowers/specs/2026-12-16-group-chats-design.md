@@ -155,10 +155,6 @@ with a group id from a member goes to the group chat. Without a group id, the
 same person is treated as today: contact or request. `list`, `ack`, `ask` and
 `leave` are handled by the library and never shown as text.
 
-One-time keys that were used are kept for ten more minutes. DNS can hand out a
-used key for about a minute after it is deleted, and a message made with it could
-never be opened. With one-to-one chats this is rare. In a busy group it is not.
-
 ### Where the work goes
 
 - **dnsmesh-rs:** the header fields, tables for groups and members, the rules
@@ -192,12 +188,14 @@ never be opened. With one-to-one chats this is rare. In a busy group it is not.
 ## Needs first
 
 - Contacts by full address (dnsmesh-rs#29).
-- Messages that wait up to a day (dnsmesh-rs#30).
+- Messages that wait up to a day (dnsmesh-rs#30). It also keeps a used one-time
+  key for ten more minutes. DNS can hand out a used key for about a minute after
+  it is deleted, and in a busy group that would lose messages.
 
 ## Choices I made that nobody asked about
 
 - Held messages wait one day, the list is repeated for 7 days, `ask` at most once
-  an hour, used keys kept ten minutes.
+  an hour.
 - The owner closes a group instead of leaving it.
 - Sent group messages are kept as long as received ones. One-to-one sent messages
   still go after 24 hours.
