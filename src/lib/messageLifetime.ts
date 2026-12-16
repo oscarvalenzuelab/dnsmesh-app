@@ -7,7 +7,7 @@ export const MESSAGE_LIFETIMES = [
   { seconds: 43_200, label: "12 hours" },
   // Ten minutes short of a day: servers refuse more than 24 hours, and
   // their clock may be behind ours.
-  { seconds: 85_800, label: "1 day" },
+  { seconds: 85_800, label: "About 1 day" },
 ] as const;
 
 export const DEFAULT_MESSAGE_LIFETIME = MESSAGE_LIFETIMES[0].seconds;

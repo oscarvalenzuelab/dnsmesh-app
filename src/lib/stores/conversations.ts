@@ -1,7 +1,8 @@
 // Derived view that turns the raw inbox + sent rows into per-contact
-// conversations. Keyed by the contact's full address when the SPK
-// resolves to a pinned contact, and by a single synthetic
-// "unknown-senders" bucket otherwise.
+// conversations. Keyed by the contact's full address when the sender's key
+// belongs to a pinned contact, by `label:user@host` for other senders whose
+// address was verified, and by one "unknown senders" bucket for the rest.
+// Sent messages go by the address they were sent to.
 
 import { derived, type Readable } from "svelte/store";
 import { contacts } from "$lib/stores/contacts";
@@ -121,8 +122,16 @@ export const conversations: Readable<Conversation[]> = derived(
     }
 
     for (const row of $inbox) {
+      const spk = row.sender_signing_pk_hex.toLowerCase();
+      // One person can be pinned at two addresses with the same key. The
+      // verified label says which address this message came from.
+      const labelled = row.sender_label
+        ? byAddress.get(row.sender_label.toLowerCase())
+        : null;
       const contact =
-        bySpk.get(row.sender_signing_pk_hex.toLowerCase()) ?? null;
+        labelled?.ed25519_signing_public_key_hex.toLowerCase() === spk
+          ? labelled
+          : (bySpk.get(spk) ?? null);
       if (contact) {
         const bucket = ensureBucket(
           addressKey(contact),

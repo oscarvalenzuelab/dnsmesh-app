@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import { activeIdentity } from "$lib/stores/identity";
@@ -32,15 +32,18 @@
 
   // Composer state.
   let draft = $state<string>("");
-  // Unsent text of the chats that are not open, by conversation key.
+  // Unsent text of the chats that are not open, by `draftKey`.
   const drafts = new Map<string, string>();
+  // Goes up whenever the composer moves to another chat or identity. Work
+  // that finishes later compares it, so it never touches what is typed there.
+  let composerTurn = 0;
   let sending = $state<boolean>(false);
   let sendError = $state<string>("");
   let replyTo = $state<ChatMessage | null>(null);
   // Address to offer one-click pinning for when the reply fails with
   // `contact_not_found`. Set by `send()` when the active conversation
   // has a full address (so we know who to pin); cleared on any
-  // successful send, conversation switch, or manual pin click.
+  // successful send, conversation switch, or successful pin.
   let pinPromptAddress = $state<string | null>(null);
   let pinning = $state<boolean>(false);
 
@@ -112,6 +115,7 @@
     threadMenuOpen = false;
     if (!activeConversation) return;
     const identity = $activeIdentity?.username;
+    const turn = composerTurn;
     clearing = true;
     try {
       const incomingIds = activeConversation.messages
@@ -123,8 +127,11 @@
       if (incomingIds.length > 0) {
         await deleteMessages(incomingIds);
       }
-      if (identity) void deleteSent(identity, outgoingIds);
-      switchTo(null);
+      if (identity) await deleteSent(identity, outgoingIds);
+      if (composerTurn === turn) switchTo(null);
+    } catch (err) {
+      const why = isCommandError(err) ? err.message : String(err);
+      if (composerTurn === turn) sendError = `Could not clear this chat: ${why}`;
     } finally {
       clearing = false;
     }
@@ -135,6 +142,7 @@
   }
 
   function insertEmoji(glyph: string) {
+    if (sending || pinning) return;
     const el = composerEl;
     if (!el) {
       draft = draft + glyph;
@@ -232,14 +240,17 @@
     });
   });
 
-  function switchTo(key: string | null) {
-    if (activeKey) drafts.set(activeKey, draft);
-    draft = (key && drafts.get(key)) || "";
-    activeKey = key;
+  // A thread moves from `label:user@host` to `user@host` once its sender is
+  // pinned. Its draft stays the same one.
+  function draftKey(key: string): string {
+    return key.replace(/^label:/, "");
   }
 
-  async function openConversation(key: string) {
-    switchTo(key);
+  function switchTo(key: string | null) {
+    if (activeKey) drafts.set(draftKey(activeKey), draft);
+    draft = (key && drafts.get(draftKey(key))) || "";
+    activeKey = key;
+    composerTurn += 1;
     replyTo = null;
     sendError = "";
     pinPromptAddress = null;
@@ -248,6 +259,18 @@
     // chat B once it became active.
     threadMenuOpen = false;
     confirmingClear = false;
+  }
+
+  // A deep link may name a contact by username alone. Use the full address as
+  // soon as the contacts are loaded, so the chat has one key.
+  $effect(() => {
+    if (!activeKey || activeKey.includes("@")) return;
+    const contact = contactIndex.get(activeKey);
+    if (contact) activeKey = addressKey(contact);
+  });
+
+  async function openConversation(key: string) {
+    switchTo(key);
     await tick();
     if (composerEl) composerEl.focus();
     // Mark-read is handled by the $effect below so messages that
@@ -267,22 +290,23 @@
     if (unread.length) void markRead(unread);
   });
 
-  // Identity switch / lock from anywhere (header pill, /identities
-  // page) drops the transient per-thread menu state. Without this, a
-  // half-armed "Yes, clear" arming under identity A could carry into
-  // identity B and act on B's data if the new identity happens to
-  // share the same activeKey (same contact).
+  // Identity switch / lock from anywhere (header pill, /identities page)
+  // closes the chat and forgets all unsent text. Both identities may have
+  // the same contact, and B must not send, or clear, what A was doing.
+  let composerIdentity: string | null = null;
   $effect(() => {
-    void $activeIdentity;
-    threadMenuOpen = false;
-    confirmingClear = false;
+    const identity = $activeIdentity?.username ?? null;
+    untrack(() => {
+      if (composerIdentity !== null && identity !== composerIdentity) {
+        switchTo(null);
+        drafts.clear();
+      }
+      composerIdentity = identity;
+    });
   });
 
   function closeConversation() {
     switchTo(null);
-    replyTo = null;
-    threadMenuOpen = false;
-    confirmingClear = false;
   }
 
   async function send() {
@@ -310,10 +334,13 @@
       sendError = "No identity unlocked.";
       return;
     }
-    const sentFrom = activeKey;
+    const turn = composerTurn;
+    const typed = draft;
+    const typedIn = draftKey(activeConversation.key);
     sending = true;
     try {
       const result = await api.sendMessage(
+        identityAtSend,
         recipient,
         body,
         getMessageLifetime(identityAtSend),
@@ -323,7 +350,8 @@
       // identity store and should be dropped (or, in a future revision,
       // deferred until that identity is next unlocked).
       const identityNow = $activeIdentity?.username ?? null;
-      if (identityNow === identityAtSend) {
+      const sameIdentity = identityNow === identityAtSend;
+      if (sameIdentity) {
         void appendSent(identityAtSend, {
           msg_id_hex: result.msg_id_hex,
           recipient,
@@ -335,9 +363,9 @@
       // un-pinned recipient cannot find it. Saying nothing here looks
       // exactly like a clean send.
       const undiscoverable = result.undiscoverable_via ?? [];
-      if (undiscoverable.length > 0) {
+      if (undiscoverable.length > 0 && sameIdentity) {
         sendError =
-          `Message sent, but it could not be announced in ` +
+          `Message to ${recipient} sent, but it could not be announced in ` +
           `${undiscoverable.join(", ")}. Someone who has not already added ` +
           `you as a contact will not see it. Publishing there needs ` +
           `credentials for that zone, or ask them to add you first.`;
@@ -345,15 +373,24 @@
       // Pull immediately so any inbound reply that already landed
       // before the next 60s tick shows up alongside the outgoing row.
       void pollInbox();
-      if (activeKey === sentFrom) {
+      if (composerTurn === turn) {
         draft = "";
         replyTo = null;
         pinPromptAddress = null;
-      } else if (sentFrom) {
-        drafts.delete(sentFrom);
+      } else if (sameIdentity) {
+        // The user left the chat, and may be back in it.
+        if (drafts.get(typedIn) === typed) drafts.delete(typedIn);
+        if (activeKey && draftKey(activeKey) === typedIn && draft === typed) {
+          draft = "";
+        }
       }
     } catch (err) {
-      if (isCommandError(err) && err.kind === "contact_not_found") {
+      if (composerTurn !== turn) {
+        if (($activeIdentity?.username ?? null) === identityAtSend) {
+          const why = isCommandError(err) ? err.message : String(err);
+          sendError = `Your message to ${recipient} was not sent: ${why}`;
+        }
+      } else if (isCommandError(err) && err.kind === "contact_not_found") {
         // Conversation opened from an accepted (not trusted) intro:
         // the message is in our inbox but the sender isn't pinned, so
         // the SDK refuses to look up their prekeys for a reply. When
@@ -378,7 +415,7 @@
 
   async function pinAndRetry() {
     if (!pinPromptAddress) return;
-    const pinnedFrom = activeKey;
+    const turn = composerTurn;
     pinning = true;
     sendError = "";
     try {
@@ -391,14 +428,16 @@
       const postPinKey = pinPromptAddress.toLowerCase();
       await api.fetchAndAddContact(pinPromptAddress);
       await refreshContacts();
-      // The user moved to another chat meanwhile: what is typed now is not
-      // the reply they asked to send.
-      if (activeKey !== pinnedFrom) return;
+      // The user moved on meanwhile: what is typed now is not the reply they
+      // asked to send.
+      if (composerTurn !== turn) return;
       activeKey = postPinKey;
       pinPromptAddress = null;
       await send();
     } catch (err) {
-      sendError = isCommandError(err) ? err.message : String(err);
+      if (composerTurn === turn) {
+        sendError = isCommandError(err) ? err.message : String(err);
+      }
     } finally {
       pinning = false;
     }
@@ -414,11 +453,13 @@
   }
 
   function startReply(m: ChatMessage) {
+    if (pinning) return;
     replyTo = m;
     if (composerEl) composerEl.focus();
   }
 
   function cancelReply() {
+    if (pinning) return;
     replyTo = null;
   }
 
@@ -735,6 +776,13 @@
                 Pin one of these senders as a contact to reply.
               </p>
             </div>
+          {:else if !activeConversation.domain}
+            <div class="composer-disabled">
+              <p class="muted small">
+                These old messages don't say which {activeConversation.username}
+                they were for. Pick the right one from + New chat.
+              </p>
+            </div>
           {:else}
             <form class="composer" onsubmit={(e) => { e.preventDefault(); void send(); }}>
               {#if replyTo}
@@ -774,7 +822,7 @@
                     aria-haspopup="true"
                     aria-expanded={emojiOpen}
                     title="Emoji"
-                    disabled={sending}
+                    disabled={sending || pinning}
                   >🙂</button>
                   {#if emojiOpen}
                     <div class="emoji-panel" role="dialog" aria-label="Emoji picker">
@@ -794,12 +842,12 @@
                   onkeydown={onComposerKeydown}
                   placeholder={`Message ${activeConversation.username}…`}
                   rows="1"
-                  disabled={sending}
+                  disabled={sending || pinning}
                 ></textarea>
                 <button
                   type="submit"
                   class="primary send-button"
-                  disabled={sending || !draft.trim()}
+                  disabled={sending || pinning || !draft.trim()}
                 >
                   {sending ? "Sending…" : "Send"}
                 </button>

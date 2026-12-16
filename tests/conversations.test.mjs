@@ -74,7 +74,20 @@ test("an old row without a node joins a chat only when one contact fits", () => 
   assert.equal(unclear.domain, null);
 });
 
-test("a chat with a deleted contact keeps the full address", () => {
+test("one key pinned at two addresses follows the verified address", () => {
+  contacts.set([anaA, contact("ana", "c.zone", "aa")]);
+  const from = (id, label) => ({
+    msg_id_hex: id, sender_signing_pk_hex: "aa", sender_label: label,
+    timestamp: 1, plaintext_utf8: label, read: true,
+  });
+  inbox.set([from("k1", "ana@a.zone"), from("k2", "ana@c.zone")]);
+  assert.deepEqual(chats(), {
+    "ana@a.zone": ["ana@a.zone"],
+    "ana@c.zone": ["ana@c.zone"],
+  });
+});
+
+test("a message sent to someone who is not a contact keeps the full address", () => {
   contacts.set([]);
   sent.set([outgoing("bob@a.zone", "hi")]);
   const [chat] = get(conversations);

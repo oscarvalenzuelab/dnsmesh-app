@@ -152,6 +152,11 @@
   // Address whose Delete button was clicked once. A second click deletes.
   // `window.confirm` answers "no" without asking in the Tauri webview.
   let confirmingDelete = $state<string>("");
+  // The first click does not count for another identity's contact.
+  $effect(() => {
+    void $activeIdentity;
+    confirmingDelete = "";
+  });
 
   async function deleteContact(address: string) {
     if (confirmingDelete !== address) {
@@ -163,9 +168,9 @@
     error = "";
     info = "";
     try {
-      await api.deleteContact(address);
+      const { removed } = await api.deleteContact(address);
       await refreshContacts();
-      info = `Removed ${address}.`;
+      info = removed ? `Removed ${address}.` : `${address} was already gone.`;
     } catch (err) {
       error = isCommandError(err) ? err.message : String(err);
     } finally {

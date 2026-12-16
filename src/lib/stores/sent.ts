@@ -138,18 +138,15 @@ export async function appendSent(
 }
 
 // Drop the given sent messages. Used by "Clear chat" so one conversation
-// can be wiped without touching others.
+// can be wiped without touching others. Throws when they could not be removed
+// from disk, because they would be back after a restart.
 export async function deleteSent(
   identity: string,
   msgIds: string[],
 ): Promise<void> {
   if (msgIds.length === 0) return;
-  try {
-    const rows = await api.sentDelete(identity, msgIds);
-    if (activeKey !== null && activeKey !== identity) return;
-    activeKey = identity;
-    sent.set(rows);
-  } catch {
-    sent.set(get(sent).filter((r) => !msgIds.includes(r.msg_id_hex)));
-  }
+  const rows = await api.sentDelete(identity, msgIds);
+  if (activeKey !== null && activeKey !== identity) return;
+  activeKey = identity;
+  sent.set(rows);
 }

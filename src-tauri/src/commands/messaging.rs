@@ -39,6 +39,9 @@ fn build_send_provider_list(configured: &[String], own_zone: &str) -> Vec<String
 /// Args for [`send_message`].
 #[derive(Debug, Clone, Deserialize)]
 pub struct SendMessageArgs {
+    /// Identity the user wrote this as. A switch can be under way when the
+    /// message arrives here, and it must not go out as somebody else.
+    pub identity: String,
     /// `user@host` of a pinned contact.
     pub recipient: String,
     /// UTF-8 plaintext.
@@ -77,6 +80,12 @@ pub async fn send_message(
     let (client, domain, claim_via) = {
         let guard = state.active.read().await;
         let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
+        if active.username != args.identity {
+            return Err(CommandError::new(
+                "identity_changed",
+                "another identity is active now, so the message was not sent",
+            ));
+        }
         if !active.publish_configured {
             return Err(CommandError::new(
                 "publish_unconfigured",

@@ -185,13 +185,16 @@ export const api = {
     invoke("fetch_and_add_contact", { args: { address } }),
 
   // messaging
+  // `identity` is who the user is writing as. The backend refuses to send
+  // when another identity has become active.
   sendMessage: (
+    identity: string,
     recipient: string,
     plaintext: string,
     ttl_seconds: number,
   ): Promise<SendMessageResult> =>
     invoke("send_message", {
-      args: { recipient, plaintext, ttl_seconds },
+      args: { identity, recipient, plaintext, ttl_seconds },
     }),
   receiveMessages: (): Promise<ReceiveMessagesResult> =>
     invoke("receive_messages"),
