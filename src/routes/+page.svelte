@@ -257,11 +257,10 @@
   $effect(() => {
     const conv = activeConversation;
     if (!conv) return;
-    for (const m of conv.messages) {
-      if (m.direction === "in" && !m.read) {
-        void markRead(m.msg_id_hex);
-      }
-    }
+    const unread = conv.messages
+      .filter((m) => m.direction === "in" && !m.read)
+      .map((m) => m.msg_id_hex);
+    if (unread.length) void markRead(unread);
   });
 
   // Identity switch / lock from anywhere (header pill, /identities

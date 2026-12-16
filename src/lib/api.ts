@@ -229,8 +229,8 @@ export const api = {
     messages: PersistedInboxMessage[],
   ): Promise<InboxAppendResult> =>
     invoke("inbox_append", { args: { messages } }),
-  inboxMarkRead: (msg_id_hex: string): Promise<void> =>
-    invoke("inbox_mark_read", { args: { msg_id_hex } }),
+  inboxMarkRead: (msg_id_hexes: string[]): Promise<void> =>
+    invoke("inbox_mark_read", { args: { msg_id_hexes } }),
   inboxDelete: (msg_id_hexes: string[]): Promise<InboxDeleteResult> =>
     invoke("inbox_delete", { args: { msg_id_hexes } }),
 

@@ -8,9 +8,9 @@
     refreshActiveIdentity,
     refreshPublishedStatus,
   } from "$lib/stores/identity";
-  import { clearInbox, hydrateInbox } from "$lib/stores/inbox";
-  import { clearSent, hydrateSent } from "$lib/stores/sent";
-  import { contacts, refreshContacts } from "$lib/stores/contacts";
+  import { clearInbox } from "$lib/stores/inbox";
+  import { clearSent } from "$lib/stores/sent";
+  import { contacts } from "$lib/stores/contacts";
   import {
     api,
     isCommandError,
@@ -525,11 +525,6 @@
         contacts.set([]);
         await refreshActiveIdentity();
         await reloadList();
-        if ($activeIdentity) {
-          void hydrateSent($activeIdentity.username);
-          void hydrateInbox();
-          void refreshContacts();
-        }
         return;
       }
 
@@ -564,11 +559,6 @@
         contacts.set([]);
         await refreshActiveIdentity();
         await reloadList();
-        if ($activeIdentity) {
-          void hydrateSent($activeIdentity.username);
-          void hydrateInbox();
-          void refreshContacts();
-        }
         return;
       }
 
@@ -591,11 +581,6 @@
       contacts.set([]);
       await refreshActiveIdentity();
       await reloadList();
-      if ($activeIdentity) {
-        void hydrateSent($activeIdentity.username);
-        void hydrateInbox();
-        void refreshContacts();
-      }
     } catch (err) {
       stageCreate = "failed";
       error = isCommandError(err) ? err.message : String(err);
@@ -680,11 +665,6 @@
       contacts.set([]);
       await refreshActiveIdentity();
       await reloadList();
-      if ($activeIdentity) {
-        void hydrateSent($activeIdentity.username);
-        void hydrateInbox();
-        void refreshContacts();
-      }
     } catch (err) {
       if (isCommandError(err) && err.kind === "legacy_plaintext_db") {
         // Predates at-rest encryption and cannot be opened by this build.
