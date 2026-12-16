@@ -1081,6 +1081,7 @@ dependencies = [
  "dnsmesh-core",
  "dnsmesh-net",
  "dnsmesh-storage",
+ "futures-util",
  "hex",
  "parking_lot",
  "rand_core 0.6.4",
