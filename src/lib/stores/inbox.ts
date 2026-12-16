@@ -32,6 +32,13 @@ const AUTO_REFRESH_FAILURE_THRESHOLD = 2;
 let session = 0;
 let pendingLoad: Promise<void> | null = null;
 let pendingPoll: Promise<number> | null = null;
+// Ids deleted since unlock. A check or disk load that started before the
+// delete can still return them.
+const deleted = new Set<string>();
+
+function withoutDeleted<T extends { msg_id_hex: string }>(rows: T[]): T[] {
+  return rows.filter((r) => !deleted.has(r.msg_id_hex.toLowerCase()));
+}
 
 function isCurrent(start: number, username: string): boolean {
   return session === start && get(activeIdentity)?.username === username;
@@ -46,7 +53,9 @@ export function hydrateInbox(): Promise<void> {
   inboxError.set(null);
   const load = api.inboxLoad().then(
     (rows) => {
-      if (pendingLoad === load && isCurrent(start, username)) inbox.set(rows);
+      if (pendingLoad === load && isCurrent(start, username)) {
+        inbox.set(withoutDeleted(rows));
+      }
     },
     (err) => {
       if (pendingLoad === load && isCurrent(start, username)) {
@@ -75,14 +84,13 @@ export function pollInbox(): Promise<number> {
 async function pullMessages(start: number, username: string): Promise<number> {
   inboxError.set(null);
   try {
-    const fresh = await api.receiveMessages();
+    const { messages: fresh, save_error } = await api.receiveMessages();
     // The backend has already saved these to the inbox of the identity the
-    // check started with. If that identity was closed and reopened in the
-    // meantime, its list may have loaded before the save, so load it again.
+    // check started with. After a lock or switch, the list on screen may
+    // have loaded before that save, so load it again.
     if (!isCurrent(start, username)) {
-      if (fresh.length && get(activeIdentity)?.username === username) {
-        await hydrateInbox();
-      }
+      if (fresh.length) await hydrateInbox();
+      if (save_error) inboxError.set(save_error);
       return 0;
     }
     if (!fresh.length) {
@@ -96,13 +104,14 @@ async function pullMessages(start: number, username: string): Promise<number> {
     const existing = get(inbox);
     const seen = new Set(existing.map((m) => m.msg_id_hex));
     const additions: InboxRow[] = [];
-    for (const row of fresh) {
+    for (const row of withoutDeleted(fresh)) {
       if (seen.has(row.msg_id_hex)) continue;
       seen.add(row.msg_id_hex);
       additions.push({ ...row, read: false });
     }
     if (additions.length) inbox.set([...additions.reverse(), ...existing]);
     onPollSuccess();
+    if (save_error) inboxError.set(save_error);
     return new Set(fresh.map((m) => m.msg_id_hex)).size;
   } catch (err) {
     if (!isCurrent(start, username)) return 0;
@@ -173,10 +182,8 @@ export async function deleteMessages(msgIdHexes: string[]): Promise<boolean> {
   inboxError.set(null);
   try {
     await api.inboxDelete(msgIdHexes);
-    const drop = new Set(msgIdHexes.map((id) => id.toLowerCase()));
-    inbox.update((rows) =>
-      rows.filter((r) => !drop.has(r.msg_id_hex.toLowerCase())),
-    );
+    for (const id of msgIdHexes) deleted.add(id.toLowerCase());
+    inbox.update(withoutDeleted);
     return true;
   } catch (err) {
     inboxError.set(formatError(err));
@@ -190,6 +197,7 @@ export function clearInbox(): void {
   session++;
   pendingLoad = null;
   pendingPoll = null;
+  deleted.clear();
   inbox.set([]);
   inboxError.set(null);
   consecutiveFailures = 0;

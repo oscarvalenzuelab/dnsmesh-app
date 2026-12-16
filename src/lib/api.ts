@@ -190,7 +190,7 @@ export const api = {
     invoke("send_message", {
       args: { recipient_username, plaintext },
     }),
-  receiveMessages: (): Promise<InboxMessageView[]> =>
+  receiveMessages: (): Promise<ReceiveMessagesResult> =>
     invoke("receive_messages"),
 
   // nodes
@@ -297,6 +297,12 @@ export interface SendMessageResult {
    * your publish credentials do not cover that zone.
    */
   undiscoverable_via?: string[];
+}
+
+export interface ReceiveMessagesResult {
+  messages: InboxMessageView[];
+  /** Set when some of `messages` could not be written to the inbox file. */
+  save_error: string | null;
 }
 
 export interface InboxMessageView {

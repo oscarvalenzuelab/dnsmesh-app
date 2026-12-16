@@ -187,6 +187,15 @@ impl From<InboxMessage> for InboxMessageView {
     }
 }
 
+/// What one message check picked up.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReceiveMessagesResult {
+    pub messages: Vec<InboxMessageView>,
+    /// Set when some of `messages` could not be written to the inbox. They
+    /// will not be delivered again, so the UI shows them and this warning.
+    pub save_error: Option<String>,
+}
+
 /// Write freshly received messages to `username`'s inbox file.
 async fn save_received(
     state: &AppState,
@@ -224,7 +233,7 @@ async fn save_received(
 /// leaving the save to the caller lost whatever a check had picked up when
 /// the user locked or switched identity before it finished.
 #[tauri::command]
-pub async fn receive_messages(state: State<'_, AppState>) -> CommandResult<Vec<InboxMessageView>> {
+pub async fn receive_messages(state: State<'_, AppState>) -> CommandResult<ReceiveMessagesResult> {
     // A full walk can take many seconds. Holding the read lock for all of
     // it made lock, unlock and identity switch queue behind the poll, and
     // tokio's fair RwLock then held every later reader behind that writer.
@@ -238,11 +247,16 @@ pub async fn receive_messages(state: State<'_, AppState>) -> CommandResult<Vec<I
         )
     };
     let mut messages = client.receive_messages().await?;
-    save_received(&state, &client, &username, &messages).await?;
+    let mut saved = save_received(&state, &client, &username, &messages).await;
     for provider in &claim_via {
+        // Don't pull more messages that can't be stored. Left alone, they
+        // are still there for a later check.
+        if saved.is_err() {
+            break;
+        }
         match client.receive_via_claim(provider).await {
             Ok(mut more) => {
-                save_received(&state, &client, &username, &more).await?;
+                saved = save_received(&state, &client, &username, &more).await;
                 messages.append(&mut more);
             }
             Err(e) => {
@@ -254,7 +268,17 @@ pub async fn receive_messages(state: State<'_, AppState>) -> CommandResult<Vec<I
             }
         }
     }
-    Ok(messages.into_iter().map(InboxMessageView::from).collect())
+    let save_error = saved.err().map(|e| {
+        tracing::error!(error = %e.message, "received messages could not be saved");
+        format!(
+            "New messages for {username} could not be saved and will be gone once you lock or quit: {}",
+            e.message
+        )
+    });
+    Ok(ReceiveMessagesResult {
+        messages: messages.into_iter().map(InboxMessageView::from).collect(),
+        save_error,
+    })
 }
 
 /// One slot manifest the diagnostic walk found, plus the call's

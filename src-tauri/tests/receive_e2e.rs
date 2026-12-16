@@ -12,8 +12,8 @@ use dnsmesh_app_lib::commands::messaging::receive_messages;
 use dnsmesh_app_lib::state::AppState;
 use dnsmesh_client::{Contact, DmpClient, DmpClientConfig};
 use dnsmesh_net::{DnsRecordReader, InMemoryDnsStore, NetError};
-use tauri::Manager;
-use tauri::test::{mock_builder, mock_context, noop_assets};
+use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+use tauri::{App, Manager};
 use tokio::sync::Semaphore;
 
 const ZONE: &str = "dmp.example.com";
@@ -47,14 +47,10 @@ fn unlock(username: &str) -> InitOrUnlockArgs {
     }
 }
 
-/// The SDK delivers a message once. If the user locks and opens another
-/// identity while a check is running, what it picked up must still be in the
-/// first identity's inbox, and only there.
-#[tokio::test(flavor = "multi_thread")]
-async fn message_received_after_a_switch_is_saved_to_its_own_inbox() {
-    let dir = tempfile::tempdir().unwrap();
+/// Unlock alice with one message from carol waiting for her.
+async fn alice_with_mail(root: &std::path::Path) -> (App<MockRuntime>, Arc<GatedReader>) {
     let app = mock_builder()
-        .manage(AppState::new(dir.path().to_path_buf()))
+        .manage(AppState::new(root.to_path_buf()))
         .build(mock_context(noop_assets()))
         .unwrap();
     let store = Arc::new(InMemoryDnsStore::new());
@@ -95,6 +91,16 @@ async fn message_received_after_a_switch_is_saved_to_its_own_inbox() {
         .send_message("alice", b"do not lose me")
         .await
         .unwrap();
+    (app, reader)
+}
+
+/// The SDK delivers a message once. If the user locks and opens another
+/// identity while a check is running, what it picked up must still be in the
+/// first identity's inbox, and only there.
+#[tokio::test(flavor = "multi_thread")]
+async fn message_received_after_a_switch_is_saved_to_its_own_inbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, reader) = alice_with_mail(dir.path()).await;
 
     let handle = app.handle().clone();
     let check = tokio::spawn(async move { receive_messages(handle.state()).await });
@@ -103,7 +109,9 @@ async fn message_received_after_a_switch_is_saved_to_its_own_inbox() {
     lock_identity(app.state()).await.unwrap();
     init_or_unlock(unlock("bob"), app.state()).await.unwrap();
     reader.gate.add_permits(1);
-    assert_eq!(check.await.unwrap().unwrap().len(), 1);
+    let result = check.await.unwrap().unwrap();
+    assert_eq!(result.messages.len(), 1);
+    assert!(result.save_error.is_none());
 
     assert!(inbox_load(app.state()).await.unwrap().is_empty());
     init_or_unlock(unlock("alice"), app.state()).await.unwrap();
@@ -111,4 +119,20 @@ async fn message_received_after_a_switch_is_saved_to_its_own_inbox() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].plaintext_utf8, "do not lose me");
     assert!(!rows[0].read);
+}
+
+/// The SDK won't hand the message over again, so a failed save must not
+/// swallow it.
+#[tokio::test(flavor = "multi_thread")]
+async fn message_that_cannot_be_saved_is_still_returned() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, reader) = alice_with_mail(dir.path()).await;
+    let inbox = app.state::<AppState>().identity_dir("alice");
+    std::fs::create_dir(inbox.join("inbox.jsonl")).unwrap();
+
+    reader.gate.add_permits(1);
+    let result = receive_messages(app.state()).await.unwrap();
+    assert_eq!(result.messages.len(), 1);
+    assert_eq!(result.messages[0].plaintext_utf8, "do not lose me");
+    assert!(result.save_error.unwrap().contains("alice"));
 }
