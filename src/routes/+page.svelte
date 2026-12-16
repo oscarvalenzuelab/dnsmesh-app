@@ -418,6 +418,7 @@
   async function pinAndRetry() {
     if (!pinPromptAddress) return;
     const turn = composerTurn;
+    const identity = $activeIdentity?.username;
     pinning = true;
     sendError = "";
     try {
@@ -432,7 +433,11 @@
       await refreshContacts();
       // The open thread may be the one that just moved, even if the user left
       // it and came back.
-      if (activeKey && draftKey(activeKey) === postPinKey) {
+      if (
+        activeKey &&
+        draftKey(activeKey) === postPinKey &&
+        $activeIdentity?.username === identity
+      ) {
         activeKey = postPinKey;
       }
       // The user moved on meanwhile: what is typed now is not the reply they
