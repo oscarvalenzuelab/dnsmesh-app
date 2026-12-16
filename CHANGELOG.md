@@ -19,12 +19,14 @@ breaking wire-format changes there will be reflected here.
 
 - Settings lets you choose how long a message waits for the other person,
   from one hour (the default) to one day. It used to be five minutes, so a
-  message was lost if the other person's app was closed (#56).
+  message was lost if the other person's app was closed for longer (#56).
 
 ### Fixed
 
 - Contacts with the same username on different nodes no longer overwrite each
   other or share one chat. Messages go to the full address (#56).
+- Text you typed but did not send stays with its chat. It used to follow you
+  into the next chat you opened, where it could go to the wrong person (#56).
 
 ## [0.1.0-alpha.13] - 2026-12-16 - checks take seconds
 

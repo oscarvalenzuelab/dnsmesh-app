@@ -32,12 +32,14 @@
 
   // Composer state.
   let draft = $state<string>("");
+  // Unsent text of the chats that are not open, by conversation key.
+  const drafts = new Map<string, string>();
   let sending = $state<boolean>(false);
   let sendError = $state<string>("");
   let replyTo = $state<ChatMessage | null>(null);
   // Address to offer one-click pinning for when the reply fails with
   // `contact_not_found`. Set by `send()` when the active conversation
-  // has a verified envelope (so we know who to pin); cleared on any
+  // has a full address (so we know who to pin); cleared on any
   // successful send, conversation switch, or manual pin click.
   let pinPromptAddress = $state<string | null>(null);
   let pinning = $state<boolean>(false);
@@ -109,6 +111,7 @@
     confirmingClear = false;
     threadMenuOpen = false;
     if (!activeConversation) return;
+    const identity = $activeIdentity?.username;
     clearing = true;
     try {
       const incomingIds = activeConversation.messages
@@ -120,10 +123,8 @@
       if (incomingIds.length > 0) {
         await deleteMessages(incomingIds);
       }
-      if ($activeIdentity) {
-        void deleteSent($activeIdentity.username, outgoingIds);
-      }
-      activeKey = null;
+      if (identity) void deleteSent(identity, outgoingIds);
+      switchTo(null);
     } finally {
       clearing = false;
     }
@@ -231,8 +232,14 @@
     });
   });
 
-  async function openConversation(key: string) {
+  function switchTo(key: string | null) {
+    if (activeKey) drafts.set(activeKey, draft);
+    draft = (key && drafts.get(key)) || "";
     activeKey = key;
+  }
+
+  async function openConversation(key: string) {
+    switchTo(key);
     replyTo = null;
     sendError = "";
     pinPromptAddress = null;
@@ -272,7 +279,7 @@
   });
 
   function closeConversation() {
-    activeKey = null;
+    switchTo(null);
     replyTo = null;
     threadMenuOpen = false;
     confirmingClear = false;
@@ -303,6 +310,7 @@
       sendError = "No identity unlocked.";
       return;
     }
+    const sentFrom = activeKey;
     sending = true;
     try {
       const result = await api.sendMessage(
@@ -337,16 +345,20 @@
       // Pull immediately so any inbound reply that already landed
       // before the next 60s tick shows up alongside the outgoing row.
       void pollInbox();
-      draft = "";
-      replyTo = null;
-      pinPromptAddress = null;
+      if (activeKey === sentFrom) {
+        draft = "";
+        replyTo = null;
+        pinPromptAddress = null;
+      } else if (sentFrom) {
+        drafts.delete(sentFrom);
+      }
     } catch (err) {
       if (isCommandError(err) && err.kind === "contact_not_found") {
         // Conversation opened from an accepted (not trusted) intro:
         // the message is in our inbox but the sender isn't pinned, so
         // the SDK refuses to look up their prekeys for a reply. When
         // the active conversation has both a username and a domain
-        // (i.e. it came from a verified DMPv2 envelope), offer a
+        // (a verified DMPv2 envelope, or a contact since deleted), offer a
         // one-click pin-and-retry. Trust would do the same plus
         // re-deliver the original intro, which is moot here since
         // it's already in inbox.
@@ -366,6 +378,7 @@
 
   async function pinAndRetry() {
     if (!pinPromptAddress) return;
+    const pinnedFrom = activeKey;
     pinning = true;
     sendError = "";
     try {
@@ -378,6 +391,9 @@
       const postPinKey = pinPromptAddress.toLowerCase();
       await api.fetchAndAddContact(pinPromptAddress);
       await refreshContacts();
+      // The user moved to another chat meanwhile: what is typed now is not
+      // the reply they asked to send.
+      if (activeKey !== pinnedFrom) return;
       activeKey = postPinKey;
       pinPromptAddress = null;
       await send();

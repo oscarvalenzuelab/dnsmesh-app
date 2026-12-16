@@ -149,11 +149,16 @@
   // Address currently being deleted; empty when no delete is pending.
   let pendingDelete = $state<string>("");
 
+  // Address whose Delete button was clicked once. A second click deletes.
+  // `window.confirm` answers "no" without asking in the Tauri webview.
+  let confirmingDelete = $state<string>("");
+
   async function deleteContact(address: string) {
-    const ok = window.confirm(
-      `Delete contact ${address}? You can re-add by address later.`,
-    );
-    if (!ok) return;
+    if (confirmingDelete !== address) {
+      confirmingDelete = address;
+      return;
+    }
+    confirmingDelete = "";
     pendingDelete = address;
     error = "";
     info = "";
@@ -345,7 +350,11 @@
                 disabled={pendingDelete === address}
                 onclick={() => deleteContact(address)}
               >
-                {pendingDelete === address ? "Deleting…" : "Delete"}
+                {pendingDelete === address
+                  ? "Deleting…"
+                  : confirmingDelete === address
+                    ? "Yes, delete"
+                    : "Delete"}
               </button>
             </div>
           </li>
