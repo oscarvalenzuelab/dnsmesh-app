@@ -12,10 +12,13 @@
     deleteMessages,
   } from "$lib/stores/inbox";
   import { contacts, refreshContacts } from "$lib/stores/contacts";
-  import { appendSent, removeSentByRecipient } from "$lib/stores/sent";
+  import { appendSent, deleteSent } from "$lib/stores/sent";
+  import { getMessageLifetime } from "$lib/messageLifetime";
   import { introCount } from "$lib/stores/intros";
   import {
+    addressKey,
     conversations,
+    indexContacts,
     type ChatMessage,
     type Conversation,
     UNKNOWN_KEY,
@@ -111,14 +114,14 @@
       const incomingIds = activeConversation.messages
         .filter((m) => m.direction === "in")
         .map((m) => m.msg_id_hex);
+      const outgoingIds = activeConversation.messages
+        .filter((m) => m.direction === "out")
+        .map((m) => m.msg_id_hex);
       if (incomingIds.length > 0) {
         await deleteMessages(incomingIds);
       }
-      if ($activeIdentity && activeConversation.username) {
-        void removeSentByRecipient(
-          $activeIdentity.username,
-          activeConversation.username,
-        );
+      if ($activeIdentity) {
+        void deleteSent($activeIdentity.username, outgoingIds);
       }
       activeKey = null;
     } finally {
@@ -187,25 +190,15 @@
     };
   });
 
-  // Look up a contact by the conversation key (which is the username).
-  // Falls back to a case-insensitive match so deep-link params work.
-  function contactByKey(key: string): ContactView | null {
-    const lower = key.toLowerCase();
-    return (
-      $contacts.find((c) => c.username.toLowerCase() === lower) ?? null
-    );
-  }
+  const contactIndex = $derived(indexContacts($contacts));
 
   // Synthesize an empty Conversation when activeKey points at a known
   // contact with no messages yet (e.g. just-added or just-picked from
   // + New chat). Without this the thread pane would render as if no
   // conversation were selected.
-  function virtualConversation(key: string): Conversation | null {
-    if (key === UNKNOWN_KEY) return null;
-    const c = contactByKey(key);
-    if (!c) return null;
+  function virtualConversation(c: ContactView): Conversation {
     return {
-      key: c.username,
+      key: addressKey(c),
       label: `${c.username}@${c.domain}`,
       username: c.username,
       domain: c.domain,
@@ -217,12 +210,16 @@
     };
   }
 
-  const activeConversation = $derived<Conversation | null>(
-    activeKey
-      ? $conversations.find((c) => c.key === activeKey) ??
-          virtualConversation(activeKey)
-      : null,
-  );
+  const activeConversation = $derived.by<Conversation | null>(() => {
+    if (!activeKey) return null;
+    // A deep link may name the contact by username alone.
+    const contact = contactIndex.get(activeKey) ?? null;
+    const key = contact ? addressKey(contact) : activeKey;
+    return (
+      $conversations.find((c) => c.key === key) ??
+      (contact ? virtualConversation(contact) : null)
+    );
+  });
 
   // Auto-scroll the thread to the latest message when it changes.
   $effect(() => {
@@ -267,7 +264,7 @@
   // page) drops the transient per-thread menu state. Without this, a
   // half-armed "Yes, clear" arming under identity A could carry into
   // identity B and act on B's data if the new identity happens to
-  // share the same activeKey (same contact username).
+  // share the same activeKey (same contact).
   $effect(() => {
     void $activeIdentity;
     threadMenuOpen = false;
@@ -287,7 +284,9 @@
       sendError = "Pick a contact to send to.";
       return;
     }
-    const recipient = activeConversation.username;
+    const recipient = activeConversation.domain
+      ? `${activeConversation.username}@${activeConversation.domain}`
+      : activeConversation.username;
     const body = replyTo
       ? quoteReply(replyTo) + "\n\n" + draft
       : draft;
@@ -306,7 +305,11 @@
     }
     sending = true;
     try {
-      const result = await api.sendMessage(recipient, body);
+      const result = await api.sendMessage(
+        recipient,
+        body,
+        getMessageLifetime(identityAtSend),
+      );
       // Only persist the sent row if that identity is still active. A
       // mid-send switch means the row belongs to a different per-
       // identity store and should be dropped (or, in a future revision,
@@ -315,7 +318,7 @@
       if (identityNow === identityAtSend) {
         void appendSent(identityAtSend, {
           msg_id_hex: result.msg_id_hex,
-          recipient_username: recipient,
+          recipient,
           timestamp: Math.floor(Date.now() / 1000),
           plaintext_utf8: body,
         });
@@ -348,7 +351,7 @@
         // re-deliver the original intro, which is moot here since
         // it's already in inbox.
         if (activeConversation?.username && activeConversation.domain) {
-          pinPromptAddress = `${activeConversation.username}@${activeConversation.domain}`;
+          pinPromptAddress = recipient;
           sendError = `${activeConversation.username} isn't a pinned contact yet — pin them to reply.`;
         } else {
           sendError = `No pinned contact named "${recipient}". Add them from + New chat.`;
@@ -369,14 +372,10 @@
       // Pre-compute the post-pin conversation key. Before pinning,
       // the thread is bucketed at `label:user@host`. After
       // refreshContacts() the conversations store re-derives and
-      // moves it to the username-lowercased key. activeKey doesn't
+      // moves it to the contact's address. activeKey doesn't
       // self-update, so without this nudge `send()` resolves
       // activeConversation to null and bails with "Pick a contact".
-      const at = pinPromptAddress.indexOf("@");
-      const postPinKey =
-        at > 0
-          ? pinPromptAddress.slice(0, at).toLowerCase()
-          : pinPromptAddress.toLowerCase();
+      const postPinKey = pinPromptAddress.toLowerCase();
       await api.fetchAndAddContact(pinPromptAddress);
       await refreshContacts();
       activeKey = postPinKey;
@@ -447,7 +446,7 @@
 
   function pickContact(c: ContactView) {
     closePicker();
-    void openConversation(c.username.toLowerCase());
+    void openConversation(addressKey(c));
   }
 
   async function fetchAndOpen() {
@@ -462,7 +461,7 @@
       const result = await api.fetchAndAddContact(addr);
       await refreshContacts();
       closePicker();
-      void openConversation(result.contact.username.toLowerCase());
+      void openConversation(addressKey(result.contact));
     } catch (err) {
       pickerError = isCommandError(err) ? err.message : String(err);
     } finally {
@@ -828,7 +827,7 @@
           <p class="muted small">No matching contacts.</p>
         {:else}
           <ul class="picker-list">
-            {#each filteredContacts as c (c.username)}
+            {#each filteredContacts as c (`${c.username}@${c.domain}`)}
               <li>
                 <button type="button" class="picker-row" onclick={() => pickContact(c)}>
                   <span class="picker-name">{c.username}@{c.domain}</span>

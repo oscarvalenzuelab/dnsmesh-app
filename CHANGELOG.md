@@ -15,6 +15,17 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+### Added
+
+- Settings lets you choose how long a message waits for the other person,
+  from one hour (the default) to one day. It used to be five minutes, so a
+  message was lost if the other person's app was closed (#56).
+
+### Fixed
+
+- Contacts with the same username on different nodes no longer overwrite each
+  other or share one chat. Messages go to the full address (#56).
+
 ## [0.1.0-alpha.13] - 2026-12-16 - checks take seconds
 
 SDK pin moves to `dnsmesh-rs` `a7ea0db`, which also updates the DNS library

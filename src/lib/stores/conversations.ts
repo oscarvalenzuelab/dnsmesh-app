@@ -1,5 +1,5 @@
 // Derived view that turns the raw inbox + sent rows into per-contact
-// conversations. Keyed by recipient/sender username when the SPK
+// conversations. Keyed by the contact's full address when the SPK
 // resolves to a pinned contact, and by a single synthetic
 // "unknown-senders" bucket otherwise.
 
@@ -10,6 +10,25 @@ import { sent, type SentRow } from "$lib/stores/sent";
 import type { ContactView, InboxRow } from "$lib/api";
 
 export const UNKNOWN_KEY = "__unknown__";
+
+/// Full address of a contact, lowercased so it can be compared.
+export function addressKey(c: { username: string; domain: string }): string {
+  return `${c.username}@${c.domain}`.toLowerCase();
+}
+
+/// Contacts by full address and by bare username. A username that several
+/// contacts share maps to `null`, because it does not say which one is meant.
+export function indexContacts(
+  all: ContactView[],
+): Map<string, ContactView | null> {
+  const index = new Map<string, ContactView | null>();
+  for (const c of all) {
+    index.set(addressKey(c), c);
+    const username = c.username.toLowerCase();
+    index.set(username, index.has(username) ? null : c);
+  }
+  return index;
+}
 
 export interface ChatMessage {
   msg_id_hex: string;
@@ -70,10 +89,9 @@ export const conversations: Readable<Conversation[]> = derived(
   [inbox, sent, contacts],
   ([$inbox, $sent, $contacts]) => {
     const bySpk = new Map<string, ContactView>();
-    const byUsername = new Map<string, ContactView>();
+    const byAddress = indexContacts($contacts);
     for (const c of $contacts) {
       bySpk.set(c.ed25519_signing_public_key_hex.toLowerCase(), c);
-      byUsername.set(c.username.toLowerCase(), c);
     }
 
     const buckets = new Map<string, Conversation>();
@@ -107,7 +125,7 @@ export const conversations: Readable<Conversation[]> = derived(
         bySpk.get(row.sender_signing_pk_hex.toLowerCase()) ?? null;
       if (contact) {
         const bucket = ensureBucket(
-          contact.username.toLowerCase(),
+          addressKey(contact),
           `${contact.username}@${contact.domain}`,
           contact.username,
           contact.domain,
@@ -145,17 +163,18 @@ export const conversations: Readable<Conversation[]> = derived(
     }
 
     for (const row of $sent) {
-      const recipient = row.recipient_username.toLowerCase();
-      const contact = byUsername.get(recipient) ?? null;
-      const bucket = ensureBucket(
-        recipient,
-        contact
-          ? `${contact.username}@${contact.domain}`
-          : recipient,
-        contact ? contact.username : recipient,
-        contact ? contact.domain : null,
-        contact,
-      );
+      const recipient = row.recipient.toLowerCase();
+      const contact = byAddress.get(recipient) ?? null;
+      const [username, domain] = recipient.split("@");
+      const bucket = contact
+        ? ensureBucket(
+            addressKey(contact),
+            `${contact.username}@${contact.domain}`,
+            contact.username,
+            contact.domain,
+            contact,
+          )
+        : ensureBucket(recipient, recipient, username, domain ?? null, null);
       bucket.messages.push(outToMessage(row));
     }
 

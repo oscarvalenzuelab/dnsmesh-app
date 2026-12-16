@@ -13,6 +13,7 @@ export type CommandErrorKind =
   | "invalid_config"
   | "publish_unconfigured"
   | "contact_not_found"
+  | "ambiguous_contact"
   | "publish_failed"
   | "no_record_found"
   | "verify_failed"
@@ -62,7 +63,8 @@ export interface IdentitySummary {
 // `$lib/stores/sent`; kept here so api.ts has no store import.
 export interface SentRowDto {
   msg_id_hex: string;
-  recipient_username: string;
+  /** `user@host`; only the username on rows from older versions. */
+  recipient: string;
   timestamp: number;
   plaintext_utf8: string;
 }
@@ -175,8 +177,8 @@ export const api = {
   listContacts: (): Promise<ContactView[]> => invoke("list_contacts"),
   addContact: (args: AddContactArgs): Promise<AddContactResult> =>
     invoke("add_contact", { args }),
-  deleteContact: (username: string): Promise<DeleteContactResult> =>
-    invoke("delete_contact", { args: { username } }),
+  deleteContact: (address: string): Promise<DeleteContactResult> =>
+    invoke("delete_contact", { args: { address } }),
   fetchIdentity: (address: string): Promise<ContactView> =>
     invoke("fetch_identity", { args: { address } }),
   fetchAndAddContact: (address: string): Promise<AddContactResult> =>
@@ -184,11 +186,12 @@ export const api = {
 
   // messaging
   sendMessage: (
-    recipient_username: string,
+    recipient: string,
     plaintext: string,
+    ttl_seconds: number,
   ): Promise<SendMessageResult> =>
     invoke("send_message", {
-      args: { recipient_username, plaintext },
+      args: { recipient, plaintext, ttl_seconds },
     }),
   receiveMessages: (): Promise<ReceiveMessagesResult> =>
     invoke("receive_messages"),
@@ -218,13 +221,11 @@ export const api = {
   // otherwise file the row under the wrong identity.
   sentAppend: (username: string, row: SentRowDto): Promise<SentRowDto[]> =>
     invoke("sent_append", { args: { username, row } }),
-  sentRemoveByRecipient: (
+  sentDelete: (
     username: string,
-    recipientUsername: string,
+    msg_id_hexes: string[],
   ): Promise<SentRowDto[]> =>
-    invoke("sent_remove_by_recipient", {
-      args: { username, recipient_username: recipientUsername },
-    }),
+    invoke("sent_delete", { args: { username, msg_id_hexes } }),
   inboxAppend: (
     messages: PersistedInboxMessage[],
   ): Promise<InboxAppendResult> =>
@@ -281,8 +282,8 @@ export interface AddContactResult {
 }
 
 export interface DeleteContactResult {
-  /** True iff the username was present and removed; false on a missing
-   * username (the backend treats it as idempotent). */
+  /** True iff the contact was present and removed; false if there was no
+   * such contact (the backend treats it as idempotent). */
   removed: boolean;
 }
 

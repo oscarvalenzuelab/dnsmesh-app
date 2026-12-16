@@ -1,6 +1,6 @@
 <script lang="ts">
   // Legacy /compose deep links now redirect into the chat shell so
-  // bookmarks and external `?to=<username>` URLs keep working.
+  // bookmarks and external `?to=<address>` URLs keep working.
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { page } from "$app/state";

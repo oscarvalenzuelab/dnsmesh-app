@@ -142,25 +142,25 @@
   }
 
   // Open the chat shell focused on this contact.
-  function composeFor(username: string) {
-    void goto(`/?contact=${encodeURIComponent(username)}`);
+  function composeFor(address: string) {
+    void goto(`/?contact=${encodeURIComponent(address)}`);
   }
 
-  // Username currently being deleted; empty when no delete is pending.
+  // Address currently being deleted; empty when no delete is pending.
   let pendingDelete = $state<string>("");
 
-  async function deleteContact(username: string, domain: string) {
+  async function deleteContact(address: string) {
     const ok = window.confirm(
-      `Delete contact ${username}@${domain}? You can re-add by address later.`,
+      `Delete contact ${address}? You can re-add by address later.`,
     );
     if (!ok) return;
-    pendingDelete = username;
+    pendingDelete = address;
     error = "";
     info = "";
     try {
-      await api.deleteContact(username);
+      await api.deleteContact(address);
       await refreshContacts();
-      info = `Removed ${username}@${domain}.`;
+      info = `Removed ${address}.`;
     } catch (err) {
       error = isCommandError(err) ? err.message : String(err);
     } finally {
@@ -305,6 +305,7 @@
     {:else}
       <ul class="contact-cards">
         {#each $contacts as c (c.username + "@" + c.domain)}
+          {@const address = `${c.username}@${c.domain}`}
           {@const initials = avatarInitials(
             c.username,
             c.ed25519_signing_public_key_hex,
@@ -320,7 +321,7 @@
               aria-hidden="true"
             >{initials}</span>
             <div class="contact-meta">
-              <div class="contact-name">{c.username}@{c.domain}</div>
+              <div class="contact-name">{address}</div>
               <div class="contact-keys">
                 <code title="X25519 public key">
                   x{c.x25519_public_key_hex.slice(0, 16)}…
@@ -334,17 +335,17 @@
               <button
                 type="button"
                 class="primary compose-btn"
-                onclick={() => composeFor(c.username)}
+                onclick={() => composeFor(address)}
               >
                 Open chat
               </button>
               <button
                 type="button"
                 class="danger"
-                disabled={pendingDelete === c.username}
-                onclick={() => deleteContact(c.username, c.domain)}
+                disabled={pendingDelete === address}
+                onclick={() => deleteContact(address)}
               >
-                {pendingDelete === c.username ? "Deleting…" : "Delete"}
+                {pendingDelete === address ? "Deleting…" : "Delete"}
               </button>
             </div>
           </li>

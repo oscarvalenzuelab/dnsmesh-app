@@ -81,6 +81,17 @@ impl From<dnsmesh_client::ClientError> for CommandError {
                 format!("contact `{username}` is not pinned"),
                 json!({ "username": username }),
             ),
+            CE::AmbiguousContact {
+                username,
+                addresses,
+            } => Self::with_details(
+                "ambiguous_contact",
+                format!(
+                    "more than one contact is called `{username}`: {}",
+                    addresses.join(", ")
+                ),
+                json!({ "username": username, "addresses": addresses }),
+            ),
             CE::NoRecordFound { name } => Self::with_details(
                 "no_record_found",
                 format!("dns record not found at `{name}`"),

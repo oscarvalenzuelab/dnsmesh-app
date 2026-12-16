@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use dnsmesh_client::addressing::{SLOT_COUNT, slot_domain};
-use dnsmesh_client::{DmpClient, InboxMessage};
+use dnsmesh_client::{DmpClient, InboxMessage, SendOptions};
 use dnsmesh_core::manifest::SlotManifest;
 
 use crate::commands::inbox::append_for_username;
@@ -18,7 +18,7 @@ use crate::error::{CommandError, CommandResult};
 use crate::state::{AppState, build_reader};
 
 /// Build the provider-zone list passed to the SDK's
-/// `send_message_with_claim`. Always includes the sender's own zone so
+/// `send`. Always includes the sender's own zone so
 /// a receiver walking us via their `claim_via` configuration discovers
 /// the message; preserves whatever the user configured beyond that.
 /// Deduped — an already-configured own-zone is not added twice.
@@ -39,11 +39,13 @@ fn build_send_provider_list(configured: &[String], own_zone: &str) -> Vec<String
 /// Args for [`send_message`].
 #[derive(Debug, Clone, Deserialize)]
 pub struct SendMessageArgs {
-    /// Recipient username (must be a pinned contact). The contact's
-    /// domain is read from the local store.
-    pub recipient_username: String,
+    /// `user@host` of a pinned contact.
+    pub recipient: String,
     /// UTF-8 plaintext.
     pub plaintext: String,
+    /// How long the message waits for the recipient. The SDK refuses a
+    /// value outside the range it supports.
+    pub ttl_seconds: u64,
 }
 
 /// Result of [`send_message`] — the 16-byte message ID, hex-encoded for JS.
@@ -87,24 +89,24 @@ pub async fn send_message(
             active.claim_via.clone(),
         )
     };
-    if args.recipient_username.trim().is_empty() {
+    if args.recipient.trim().is_empty() {
         return Err(CommandError::new(
             "validation",
-            "recipient_username must not be empty",
+            "recipient must not be empty",
         ));
     }
-    // Always route through `send_message_with_claim` — see
-    // `build_send_provider_list` for the own-zone-always rationale.
+    // Always publish a claim — see `build_send_provider_list` for the
+    // own-zone-always rationale.
     // Same-zone sends pay a redundant own-zone claim that the
     // receiver's replay cache dedupes; cheaper than branching.
     let provider_zones = build_send_provider_list(&claim_via, &domain);
     let providers: Vec<&str> = provider_zones.iter().map(String::as_str).collect();
+    let options = SendOptions {
+        ttl_seconds: args.ttl_seconds,
+        claim_via: &providers,
+    };
     let sent = client
-        .send_message_with_claim(
-            &args.recipient_username,
-            args.plaintext.as_bytes(),
-            &providers,
-        )
+        .send(args.recipient.trim(), args.plaintext.as_bytes(), &options)
         .await?;
 
     // Split the failures by whether the user can act on them.
