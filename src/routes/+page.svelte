@@ -191,6 +191,8 @@
       })();
     }
     return () => {
+      // Leaving the page counts as moving on.
+      composerTurn += 1;
       window.removeEventListener("resize", syncNarrow);
       if (activePollHandle !== null) {
         clearInterval(activePollHandle);
@@ -428,10 +430,14 @@
       const postPinKey = pinPromptAddress.toLowerCase();
       await api.fetchAndAddContact(pinPromptAddress);
       await refreshContacts();
+      // The open thread may be the one that just moved, even if the user left
+      // it and came back.
+      if (activeKey && draftKey(activeKey) === postPinKey) {
+        activeKey = postPinKey;
+      }
       // The user moved on meanwhile: what is typed now is not the reply they
       // asked to send.
       if (composerTurn !== turn) return;
-      activeKey = postPinKey;
       pinPromptAddress = null;
       await send();
     } catch (err) {
@@ -624,6 +630,9 @@
         {#if $inboxError}
           <p class="error small inline-msg">{$inboxError}</p>
         {/if}
+        {#if sendError && !activeKey}
+          <p class="error small inline-msg">{sendError}</p>
+        {/if}
         {#if $inboxStaleNetwork}
           <p class="warn small inline-msg">
             Network may be stale. Try <a href="/settings">Refresh network</a> in
@@ -782,6 +791,9 @@
                 These old messages don't say which {activeConversation.username}
                 they were for. Pick the right one from + New chat.
               </p>
+              {#if sendError}
+                <p class="error small inline-msg">{sendError}</p>
+              {/if}
             </div>
           {:else}
             <form class="composer" onsubmit={(e) => { e.preventDefault(); void send(); }}>
