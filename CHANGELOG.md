@@ -15,6 +15,17 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+SDK pin moves to `dnsmesh-rs` `a7ea0db`.
+
+### Fixed
+
+- Checking for messages is much faster. Mailbox slots are looked up 10 at a
+  time instead of one by one, and one dead DNS resolver no longer stretches a
+  check to minutes.
+- Locking, unlocking and switching identity no longer wait for a message
+  check or a send to finish.
+- Checks no longer pile up when one takes longer than the polling interval.
+
 ## [0.1.0-alpha.12] - 2026-07-31 - failures explain themselves
 
 SDK pin moves to `sdk-v0.4.0`.
