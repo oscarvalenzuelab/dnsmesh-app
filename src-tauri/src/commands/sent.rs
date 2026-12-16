@@ -35,7 +35,9 @@ const SENT_FILE: &str = "sent.jsonl";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SentRow {
     pub msg_id_hex: String,
-    pub recipient_username: String,
+    /// `user@host`. Rows written by older versions hold only the username.
+    #[serde(alias = "recipient_username")]
+    pub recipient: String,
     /// Unix seconds.
     pub timestamp: u64,
     pub plaintext_utf8: String,
@@ -204,19 +206,19 @@ pub async fn sent_append(
     Ok(rows)
 }
 
-/// Args for [`sent_remove_by_recipient`].
+/// Args for [`sent_delete`].
 #[derive(Debug, Clone, Deserialize)]
-pub struct SentRemoveArgs {
+pub struct SentDeleteArgs {
     /// Identity whose log is being edited; see [`SentAppendArgs::username`].
     pub username: String,
-    pub recipient_username: String,
+    pub msg_id_hexes: Vec<String>,
 }
 
-/// Drop every row addressed to `recipient_username`, case-insensitively.
-/// Backs "Clear chat", which wipes one thread without touching others.
+/// Drop the rows with the given message ids and return the rest. Backs
+/// "Clear chat", which removes exactly the messages that chat shows.
 #[tauri::command]
-pub async fn sent_remove_by_recipient(
-    args: SentRemoveArgs,
+pub async fn sent_delete(
+    args: SentDeleteArgs,
     state: State<'_, AppState>,
 ) -> CommandResult<Vec<SentRow>> {
     let Some((username, key)) = active_identity(&state).await else {
@@ -226,14 +228,10 @@ pub async fn sent_remove_by_recipient(
     let lock = lock_for(&username).await;
     let _g = lock.lock();
     let path = sent_path(&state, &username);
-    let rows = load_rows(&path, key.as_ref())?;
-    let target = args.recipient_username.to_lowercase();
-    let kept: Vec<SentRow> = rows
-        .into_iter()
-        .filter(|r| r.recipient_username.to_lowercase() != target)
-        .collect();
-    write_rows(&path, key.as_ref(), &kept)?;
-    Ok(kept)
+    let mut rows = load_rows(&path, key.as_ref())?;
+    rows.retain(|r| !args.msg_id_hexes.contains(&r.msg_id_hex));
+    write_rows(&path, key.as_ref(), &rows)?;
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -246,7 +244,7 @@ mod tests {
     fn row(id: u8, recipient: &str, ts: u64) -> SentRow {
         SentRow {
             msg_id_hex: format!("{id:032x}"),
-            recipient_username: recipient.to_string(),
+            recipient: recipient.to_string(),
             timestamp: ts,
             plaintext_utf8: format!("message {id}"),
         }
@@ -260,7 +258,7 @@ mod tests {
         write_rows(&path, &TEST_KEY, &rows).unwrap();
         let loaded = load_rows(&path, &TEST_KEY).unwrap();
         assert_eq!(loaded.len(), 2);
-        assert_eq!(loaded[1].recipient_username, "carol");
+        assert_eq!(loaded[1].recipient, "carol");
     }
 
     /// The reason this moved out of localStorage.
@@ -291,6 +289,16 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// The log on disk may still hold rows from before recipients were full
+    /// addresses. An unreadable row would be dropped on the next rewrite.
+    #[test]
+    fn rows_with_the_old_recipient_field_still_load() {
+        let old =
+            r#"{"msg_id_hex":"00","recipient_username":"bob","timestamp":1,"plaintext_utf8":"hi"}"#;
+        let row: SentRow = serde_json::from_str(old).unwrap();
+        assert_eq!(row.recipient, "bob");
     }
 
     /// A write aimed at a different identity must be refused outright, not

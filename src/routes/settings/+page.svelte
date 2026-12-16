@@ -1,5 +1,11 @@
 <script lang="ts">
   import {
+    DEFAULT_MESSAGE_LIFETIME,
+    MESSAGE_LIFETIMES,
+    getMessageLifetime,
+    setMessageLifetime,
+  } from "$lib/messageLifetime";
+  import {
     activeIdentity,
     refreshActiveIdentity,
   } from "$lib/stores/identity";
@@ -48,6 +54,15 @@
   // the proto; promote to a Rust-side setting alongside `sent.jsonl`.
   let sentTtl = $state<SentTtlHours>(DEFAULT_SENT_TTL_HOURS);
 
+  // How long new messages wait for the other person.
+  let messageLifetime = $state<number>(DEFAULT_MESSAGE_LIFETIME);
+
+  function onMessageLifetimeChange(value: string) {
+    if (!$activeIdentity) return;
+    messageLifetime = Number(value);
+    setMessageLifetime($activeIdentity.username, messageLifetime);
+  }
+
   // `$effect` covers both initial mount and subsequent identity
   // switches; the explicit `onMount(loadConfig)` was a duplicate that
   // doubled the resolver/config calls on first paint.
@@ -56,6 +71,7 @@
     loadConfig();
     if ($activeIdentity) {
       sentTtl = getSentTtl($activeIdentity.username);
+      messageLifetime = getMessageLifetime($activeIdentity.username);
     }
   });
 
@@ -400,6 +416,27 @@
         <option value="6">6 hours</option>
         <option value="12">12 hours</option>
         <option value="24">24 hours</option>
+      </select>
+    </label>
+
+    <h2>Message lifetime</h2>
+    <p class="muted small">
+      How long a message you send waits for the other person. If they do not
+      open DNSMesh in that time, they will not get it. Applies to new
+      messages.
+    </p>
+    <label>
+      <span>Keep messages available for</span>
+      <select
+        value={String(messageLifetime)}
+        onchange={(e) =>
+          onMessageLifetimeChange(
+            (e.currentTarget as HTMLSelectElement).value,
+          )}
+      >
+        {#each MESSAGE_LIFETIMES as l (l.seconds)}
+          <option value={String(l.seconds)}>{l.label}</option>
+        {/each}
       </select>
     </label>
 

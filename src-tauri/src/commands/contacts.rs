@@ -4,13 +4,11 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use dnsmesh_client::Contact;
-use dnsmesh_storage::{ContactStore, OpenedDb};
 
 use crate::error::{CommandError, CommandResult};
 use crate::state::AppState;
 
-/// JS-friendly view of a [`Contact`]. Hex-encoded pubkeys; an empty
-/// `domain` means "use the active client's own zone" per the SDK.
+/// JS-friendly view of a [`Contact`] with hex-encoded pubkeys.
 #[derive(Debug, Clone, Serialize)]
 pub struct ContactView {
     pub username: String,
@@ -52,7 +50,7 @@ pub struct AddContactArgs {
 /// Result of [`add_contact`].
 #[derive(Debug, Clone, Serialize)]
 pub struct AddContactResult {
-    /// True iff this is the first time the username was pinned. False
+    /// True iff this is the first time the address was pinned. False
     /// if an existing entry was overwritten.
     pub newly_added: bool,
     pub contact: ContactView,
@@ -129,20 +127,16 @@ pub async fn fetch_identity(
 }
 
 /// Drop a pinned contact from the active identity's local store.
-///
-/// `dnsmesh-client` doesn't yet expose `remove_contact`, so this opens
-/// the per-identity sqlite directly via
-/// `dnsmesh-storage::ContactStore`. SQLite WAL keeps the second
-/// connection safe alongside the active `DmpClient`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct DeleteContactArgs {
-    pub username: String,
+    /// `user@host`.
+    pub address: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeleteContactResult {
-    /// True iff the contact was present and removed; false on a missing
-    /// username (idempotent).
+    /// True iff the contact was present and removed; false if there was
+    /// no such contact (idempotent).
     pub removed: bool,
 }
 
@@ -153,30 +147,7 @@ pub async fn delete_contact(
 ) -> CommandResult<DeleteContactResult> {
     let guard = state.active.read().await;
     let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
-    let username = args.username.trim().to_string();
-    if username.is_empty() {
-        return Err(CommandError::new(
-            "validation",
-            "username must not be empty",
-        ));
-    }
-    let db_path = state.identity_db_path(&active.username);
-    // Second connection to the same SQLCipher file — the client owns its own
-    // handles and exposes no remove-contact path. Keyed from the unlocked
-    // client so we don't re-derive (or worse, re-prompt for) the passphrase.
-    let db = OpenedDb::open(&db_path, active.client.storage_key().as_ref()).map_err(|e| {
-        CommandError::new(
-            "storage",
-            format!(
-                "could not open contacts store at {}: {e}",
-                db_path.display()
-            ),
-        )
-    })?;
-    let store = ContactStore::new(db);
-    let removed = store
-        .remove_contact(&username)
-        .map_err(|e| CommandError::new("storage", format!("removing contact {username}: {e}")))?;
+    let removed = active.client.remove_contact(args.address.trim()).await?;
     Ok(DeleteContactResult { removed })
 }
 

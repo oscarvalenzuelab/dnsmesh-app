@@ -89,7 +89,7 @@ pub fn run() {
             commands::inbox::inbox_append,
             commands::sent::sent_load,
             commands::sent::sent_append,
-            commands::sent::sent_remove_by_recipient,
+            commands::sent::sent_delete,
             commands::inbox::inbox_mark_read,
             commands::inbox::inbox_mark_all_read,
             commands::inbox::inbox_delete,

@@ -17,7 +17,7 @@ import { api } from "$lib/api";
 
 export interface SentRow {
   msg_id_hex: string;
-  recipient_username: string;
+  recipient: string; // `user@host`; only the username on older rows
   timestamp: number; // unix seconds
   plaintext_utf8: string;
 }
@@ -137,21 +137,16 @@ export async function appendSent(
   }
 }
 
-// Drop every sent row addressed to `recipient` (case-insensitive). Used by
-// "Clear chat" so one conversation can be wiped without touching others.
-export async function removeSentByRecipient(
+// Drop the given sent messages. Used by "Clear chat" so one conversation
+// can be wiped without touching others. Throws when they could not be removed
+// from disk, because they would be back after a restart.
+export async function deleteSent(
   identity: string,
-  recipient: string,
+  msgIds: string[],
 ): Promise<void> {
-  try {
-    const rows = await api.sentRemoveByRecipient(identity, recipient);
-    if (activeKey !== null && activeKey !== identity) return;
-    activeKey = identity;
-    sent.set(rows);
-  } catch {
-    const lower = recipient.toLowerCase();
-    sent.set(
-      get(sent).filter((r) => r.recipient_username.toLowerCase() !== lower),
-    );
-  }
+  if (msgIds.length === 0) return;
+  const rows = await api.sentDelete(identity, msgIds);
+  if (activeKey !== null && activeKey !== identity) return;
+  activeKey = identity;
+  sent.set(rows);
 }
