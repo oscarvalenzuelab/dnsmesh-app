@@ -18,7 +18,7 @@ const { inbox, clearInbox, hydrateInbox, pollInbox, markRead } =
 beforeEach(() => {
   clearInbox();
   activeIdentity.set({ username: "alice" });
-  api.inboxAppend = async (rows) => ({ appended: rows.length });
+  api.inboxLoad = async () => [];
 });
 
 test("overlapping polls share a pull and empty results leave subscribers idle", async () => {
@@ -46,16 +46,32 @@ test("a slow disk load cannot overwrite a fresh batch", async () => {
   assert.equal(get(inbox)[2].read, true);
 });
 
-test("reopening the same identity discards the old pull and allows a new one", async () => {
+test("a pull that outlives a lock still shows its messages after reopening", async () => {
   const delayed = Promise.withResolvers();
   api.receiveMessages = () => delayed.promise;
   const old = pollInbox();
   clearInbox();
   api.receiveMessages = async () => [{ msg_id_hex: "new" }];
   assert.equal(await pollInbox(), 1);
-  delayed.resolve([{ msg_id_hex: "stale" }]);
+  // The backend saved the old pull's message, so it is on disk by now.
+  api.inboxLoad = async () => [{ msg_id_hex: "new" }, { msg_id_hex: "late" }];
+  delayed.resolve([{ msg_id_hex: "late" }]);
   assert.equal(await old, 0);
-  assert.deepEqual(get(inbox).map((r) => r.msg_id_hex), ["new"]);
+  assert.deepEqual(get(inbox).map((r) => r.msg_id_hex), ["new", "late"]);
+});
+
+test("a pull that outlives an identity switch leaves the new inbox alone", async () => {
+  const delayed = Promise.withResolvers();
+  api.receiveMessages = () => delayed.promise;
+  const old = pollInbox();
+  clearInbox();
+  activeIdentity.set({ username: "bob" });
+  let loads = 0;
+  api.inboxLoad = async () => { loads++; return []; };
+  delayed.resolve([{ msg_id_hex: "for-alice" }]);
+  assert.equal(await old, 0);
+  assert.equal(loads, 0);
+  assert.deepEqual(get(inbox), []);
 });
 
 test("100 read receipts produce one store update and one persistence call", async () => {

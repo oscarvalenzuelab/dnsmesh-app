@@ -8,10 +8,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use dnsmesh_client::InboxMessage;
 use dnsmesh_client::addressing::{SLOT_COUNT, slot_domain};
+use dnsmesh_client::{DmpClient, InboxMessage};
 use dnsmesh_core::manifest::SlotManifest;
 
+use crate::commands::inbox::append_for_username;
+use crate::commands::intro::persisted_from;
 use crate::error::{CommandError, CommandResult};
 use crate::state::{AppState, build_reader};
 
@@ -185,6 +187,26 @@ impl From<InboxMessage> for InboxMessageView {
     }
 }
 
+/// Write freshly received messages to `username`'s inbox file.
+async fn save_received(
+    state: &AppState,
+    client: &DmpClient,
+    username: &str,
+    messages: &[InboxMessage],
+) -> CommandResult<()> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+    append_for_username(
+        state,
+        username,
+        client.storage_key().as_ref(),
+        messages.iter().map(persisted_from).collect(),
+    )
+    .await?;
+    Ok(())
+}
+
 /// Pull every reassembled message out of the mailbox slots. Each call
 /// drains everything visible and flips the replay cache, so a second
 /// call returns only what arrived between polls.
@@ -196,20 +218,33 @@ impl From<InboxMessage> for InboxMessageView {
 /// failures are logged via `tracing` and don't abort the merge — a
 /// single provider being down should never block delivery from our
 /// own zone.
+///
+/// Messages are written to the inbox of the identity the check started
+/// with, before this returns. The SDK never delivers a message twice, so
+/// leaving the save to the caller lost whatever a check had picked up when
+/// the user locked or switched identity before it finished.
 #[tauri::command]
 pub async fn receive_messages(state: State<'_, AppState>) -> CommandResult<Vec<InboxMessageView>> {
     // A full walk can take many seconds. Holding the read lock for all of
     // it made lock, unlock and identity switch queue behind the poll, and
     // tokio's fair RwLock then held every later reader behind that writer.
-    let (client, claim_via) = {
+    let (client, username, claim_via) = {
         let guard = state.active.read().await;
         let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
-        (Arc::clone(&active.client), active.claim_via.clone())
+        (
+            Arc::clone(&active.client),
+            active.username.clone(),
+            active.claim_via.clone(),
+        )
     };
     let mut messages = client.receive_messages().await?;
+    save_received(&state, &client, &username, &messages).await?;
     for provider in &claim_via {
         match client.receive_via_claim(provider).await {
-            Ok(mut more) => messages.append(&mut more),
+            Ok(mut more) => {
+                save_received(&state, &client, &username, &more).await?;
+                messages.append(&mut more);
+            }
             Err(e) => {
                 tracing::warn!(
                     provider = provider.as_str(),
@@ -402,6 +437,7 @@ pub async fn receive_messages_diagnostic(
             // Inbox-only fallback: still useful to surface what the
             // live SDK reader can pull.
             let messages = active.client.receive_messages().await?;
+            save_received(&state, &active.client, &active.username, &messages).await?;
             return Ok(ReceiveDiagnostic {
                 identity,
                 recipient_id_hex,
@@ -456,6 +492,7 @@ pub async fn receive_messages_diagnostic(
     // Run the live SDK call so the diagnostic reports the same numbers
     // a regular Refresh would. Replay cache flips after this.
     let messages = active.client.receive_messages().await?;
+    save_received(&state, &active.client, &active.username, &messages).await?;
     let inbox_count = messages.len();
 
     Ok(ReceiveDiagnostic {

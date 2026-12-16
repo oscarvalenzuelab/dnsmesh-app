@@ -3,7 +3,7 @@
 // (the SDK replay cache returns each message only once).
 
 import { writable, get } from "svelte/store";
-import { api, type InboxRow, type InboxMessageView } from "$lib/api";
+import { api, type InboxRow } from "$lib/api";
 import { activeIdentity } from "$lib/stores/identity";
 
 export const inbox = writable<InboxRow[]>([]);
@@ -76,28 +76,34 @@ async function pullMessages(start: number, username: string): Promise<number> {
   inboxError.set(null);
   try {
     const fresh = await api.receiveMessages();
-    if (!isCurrent(start, username)) return 0;
+    // The backend has already saved these to the inbox of the identity the
+    // check started with. If that identity was closed and reopened in the
+    // meantime, its list may have loaded before the save, so load it again.
+    if (!isCurrent(start, username)) {
+      if (fresh.length && get(activeIdentity)?.username === username) {
+        await hydrateInbox();
+      }
+      return 0;
+    }
     if (!fresh.length) {
       onPollSuccess();
       return 0;
     }
 
-    const rows = fresh.map(toPersisted);
-    const result = await api.inboxAppend(rows);
     // Let a concurrent disk snapshot land before merging new messages.
     while (isCurrent(start, username) && pendingLoad) await pendingLoad;
     if (!isCurrent(start, username)) return 0;
     const existing = get(inbox);
     const seen = new Set(existing.map((m) => m.msg_id_hex));
     const additions: InboxRow[] = [];
-    for (const row of rows) {
+    for (const row of fresh) {
       if (seen.has(row.msg_id_hex)) continue;
       seen.add(row.msg_id_hex);
       additions.push({ ...row, read: false });
     }
     if (additions.length) inbox.set([...additions.reverse(), ...existing]);
     onPollSuccess();
-    return result.appended;
+    return new Set(fresh.map((m) => m.msg_id_hex)).size;
   } catch (err) {
     if (!isCurrent(start, username)) return 0;
     inboxError.set(formatError(err));
@@ -189,17 +195,6 @@ export function clearInbox(): void {
   consecutiveFailures = 0;
   autoRefreshFired = false;
   inboxStaleNetwork.set(false);
-}
-
-function toPersisted(m: InboxMessageView) {
-  return {
-    sender_signing_pk_hex: m.sender_signing_pk_hex,
-    msg_id_hex: m.msg_id_hex,
-    timestamp: m.timestamp,
-    plaintext_utf8: m.plaintext_utf8,
-    plaintext_bytes: m.plaintext_bytes,
-    sender_label: m.sender_label,
-  };
 }
 
 function formatError(err: unknown): string {

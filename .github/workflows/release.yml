@@ -99,9 +99,9 @@ jobs:
         run: |
           set -euo pipefail
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
-          if grep -qE "^## ${VERSION}( |$)" CHANGELOG.md; then
+          if grep -qE "^## \[?${VERSION}\]?( |$)" CHANGELOG.md; then
             awk -v ver="$VERSION" '
-              $0 ~ "^## " ver "( |$)" { flag=1; next }
+              $0 ~ "^## [[]?" ver "[]]?( |$)" { flag=1; next }
               flag && /^## / { exit }
               flag { print }
             ' CHANGELOG.md > "$NOTES_FILE"
