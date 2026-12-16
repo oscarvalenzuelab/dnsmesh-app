@@ -27,54 +27,79 @@ let autoRefreshInFlight = false;
 
 const AUTO_REFRESH_FAILURE_THRESHOLD = 2;
 
-// Replace the in-memory store from disk. Failures surface via
-// `inboxError`; we never throw, so other pages keep working.
-export async function hydrateInbox(): Promise<void> {
-  inboxError.set(null);
-  const identityAtStart = get(activeIdentity)?.username ?? null;
-  try {
-    const rows = await api.inboxLoad();
-    // Bail if the user locked or switched while the load was in flight
-    // — without this, a stale identity's rows would clobber the new
-    // identity's already-loaded inbox.
-    if (get(activeIdentity)?.username !== identityAtStart) return;
-    inbox.set(rows);
-  } catch (err) {
-    if (get(activeIdentity)?.username !== identityAtStart) return;
-    inboxError.set(formatError(err));
-  }
+// Clearing the store invalidates outstanding work, even on a quick
+// lock and unlock of the same username.
+let session = 0;
+let pendingLoad: Promise<void> | null = null;
+let pendingPoll: Promise<number> | null = null;
+
+function isCurrent(start: number, username: string): boolean {
+  return session === start && get(activeIdentity)?.username === username;
 }
 
-// Pull fresh messages from the SDK, persist, merge. Returns the count
-// new to the persistent inbox (already-known msg ids are silently deduped).
-export async function pollInbox(): Promise<number> {
-  const identityAtStart = get(activeIdentity)?.username ?? null;
-  if (identityAtStart === null) return 0;
+// Replace the in-memory store from disk. Failures surface via
+// `inboxError`; we never throw, so other pages keep working.
+export function hydrateInbox(): Promise<void> {
+  const username = get(activeIdentity)?.username;
+  if (!username) return Promise.resolve();
+  const start = session;
+  inboxError.set(null);
+  const load = api.inboxLoad().then(
+    (rows) => {
+      if (pendingLoad === load && isCurrent(start, username)) inbox.set(rows);
+    },
+    (err) => {
+      if (pendingLoad === load && isCurrent(start, username)) {
+        inboxError.set(formatError(err));
+      }
+    },
+  ).finally(() => {
+    if (pendingLoad === load) pendingLoad = null;
+  });
+  pendingLoad = load;
+  return load;
+}
+
+// The layout timer, focused thread and post-send refresh share one pull.
+export function pollInbox(): Promise<number> {
+  const username = get(activeIdentity)?.username;
+  if (!username) return Promise.resolve(0);
+  if (pendingPoll) return pendingPoll;
+  const poll = pullMessages(session, username).finally(() => {
+    if (pendingPoll === poll) pendingPoll = null;
+  });
+  pendingPoll = poll;
+  return poll;
+}
+
+async function pullMessages(start: number, username: string): Promise<number> {
   inboxError.set(null);
   try {
     const fresh = await api.receiveMessages();
-    if (get(activeIdentity)?.username !== identityAtStart) return 0;
-    let added = 0;
-    if (fresh.length > 0) {
-      const result = await api.inboxAppend(fresh.map(toPersisted));
-      if (get(activeIdentity)?.username !== identityAtStart) return 0;
-      added = result.appended;
+    if (!isCurrent(start, username)) return 0;
+    if (!fresh.length) {
+      onPollSuccess();
+      return 0;
     }
-    inbox.update((existing) => {
-      const seen = new Set(existing.map((m) => m.msg_id_hex));
-      const merged = [...existing];
-      for (const m of fresh) {
-        if (!seen.has(m.msg_id_hex)) {
-          merged.unshift({ ...toPersisted(m), read: false });
-          seen.add(m.msg_id_hex);
-        }
-      }
-      return merged;
-    });
+
+    const rows = fresh.map(toPersisted);
+    const result = await api.inboxAppend(rows);
+    // Let a concurrent disk snapshot land before merging new messages.
+    while (isCurrent(start, username) && pendingLoad) await pendingLoad;
+    if (!isCurrent(start, username)) return 0;
+    const existing = get(inbox);
+    const seen = new Set(existing.map((m) => m.msg_id_hex));
+    const additions: InboxRow[] = [];
+    for (const row of rows) {
+      if (seen.has(row.msg_id_hex)) continue;
+      seen.add(row.msg_id_hex);
+      additions.push({ ...row, read: false });
+    }
+    if (additions.length) inbox.set([...additions.reverse(), ...existing]);
     onPollSuccess();
-    return added;
+    return result.appended;
   } catch (err) {
-    if (get(activeIdentity)?.username !== identityAtStart) return 0;
+    if (!isCurrent(start, username)) return 0;
     inboxError.set(formatError(err));
     onPollFailure();
     return 0;
@@ -121,13 +146,15 @@ async function triggerAutoRefresh(): Promise<void> {
 
 
 
-// Mark a single message read; persists, then optimistically flips in memory.
-export async function markRead(msgIdHex: string): Promise<void> {
+// Update the conversation once and persist all changed ids in one write.
+export async function markRead(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const read = new Set(ids);
   inbox.update((rows) =>
-    rows.map((r) => (r.msg_id_hex === msgIdHex ? { ...r, read: true } : r)),
+    rows.map((r) => (read.has(r.msg_id_hex) ? { ...r, read: true } : r)),
   );
   try {
-    await api.inboxMarkRead(msgIdHex);
+    await api.inboxMarkRead(ids);
   } catch (err) {
     console.warn("inbox_mark_read failed", err);
   }
@@ -154,6 +181,9 @@ export async function deleteMessages(msgIdHexes: string[]): Promise<boolean> {
 // Drop the in-memory inbox without touching disk. Called on lock so a
 // stale list doesn't bleed across the boundary.
 export function clearInbox(): void {
+  session++;
+  pendingLoad = null;
+  pendingPoll = null;
   inbox.set([]);
   inboxError.set(null);
   consecutiveFailures = 0;

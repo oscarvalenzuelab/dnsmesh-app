@@ -331,10 +331,13 @@ fn inbox_path_for(state: &AppState, username: &str) -> PathBuf {
 /// Args for [`inbox_mark_read`].
 #[derive(Debug, Clone, Deserialize)]
 pub struct InboxMarkReadArgs {
-    pub msg_id_hex: String,
+    #[serde(default)]
+    pub msg_id_hexes: Vec<String>,
+    // Accept the original single-message payload as well.
+    pub msg_id_hex: Option<String>,
 }
 
-/// Mark a single message as read for the active identity. Idempotent.
+/// Mark a batch of messages as read for the active identity. Idempotent.
 /// No-op when no identity is unlocked.
 #[tauri::command]
 pub async fn inbox_mark_read(
@@ -348,7 +351,13 @@ pub async fn inbox_mark_read(
     let _g = lock.lock();
     let path = read_state_path(&state, &username);
     let mut set = load_read_set(&path, key.as_ref())?;
-    if !args.msg_id_hex.is_empty() && set.insert(args.msg_id_hex) {
+    let before = set.len();
+    for id in args.msg_id_hexes.into_iter().chain(args.msg_id_hex) {
+        if !id.is_empty() {
+            set.insert(id);
+        }
+    }
+    if set.len() != before {
         save_read_set(&path, key.as_ref(), &set)?;
     }
     Ok(())
