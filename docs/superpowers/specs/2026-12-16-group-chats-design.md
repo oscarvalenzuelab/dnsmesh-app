@@ -113,7 +113,7 @@ address and both public keys. It goes to one person at a time like any message.
 ### Joining and leaving
 
 - Group messages that arrive before you choose are held for up to a day, and
-  show once you join. After Ignore, or after you leave, they are dropped. If you
+  show once you join, if their sender is still in the group. After Ignore, or after you leave, they are dropped. If you
   are added again later, that is a new invite.
 - Joining answers `ack`. Until then the member list shows "not joined yet". After
   a day it says "No answer. Ask them to add you as a contact", because an invite
