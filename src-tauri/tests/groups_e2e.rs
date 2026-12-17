@@ -180,6 +180,13 @@ async fn contact_of(person: &Person) -> Contact {
     }
 }
 
+const NOBODY: [String; 0] = [];
+
+/// Who did not get a group message.
+fn missed_by(row: &SentRow) -> &[String] {
+    &row.group.as_ref().unwrap().not_sent_to
+}
+
 /// alice runs a group with bob, who joined at once because he knows her.
 async fn alice_and_bob() -> (Person, Person, String) {
     let store = Arc::new(InMemoryDnsStore::new());
@@ -222,7 +229,7 @@ async fn a_group_message_is_saved_with_its_group_on_both_sides() {
         .unwrap();
     assert_eq!(sent.reason, None);
     let row = sent.row.unwrap();
-    assert!(row.group.as_ref().unwrap().not_sent_to.is_empty());
+    assert_eq!(missed_by(&row), NOBODY);
     let kept = alice.sent().await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].group, row.group);
@@ -260,14 +267,7 @@ async fn a_failed_copy_can_be_sent_again_under_the_same_id() {
     let again = group_retry(retry(), alice.app.state()).await.unwrap();
     assert_eq!(again.reason, None);
     assert_eq!(alice.sent().await.len(), 1);
-    assert!(
-        alice.sent().await[0]
-            .group
-            .as_ref()
-            .unwrap()
-            .not_sent_to
-            .is_empty()
-    );
+    assert_eq!(missed_by(&alice.sent().await[0]), NOBODY);
 
     // Everybody has it now, so another try sends nothing.
     let writes = alice.writer.writes.load(Ordering::SeqCst);
@@ -403,7 +403,7 @@ async fn a_message_on_its_way_stays_with_its_identity() {
     *state.active.write().await = session;
     let kept = alice.sent().await;
     assert_eq!(kept.len(), 1);
-    assert!(kept[0].group.as_ref().unwrap().not_sent_to.is_empty());
+    assert_eq!(missed_by(&kept[0]), NOBODY);
 }
 
 /// The text stays in the composer, so it must not be in the log as well.
