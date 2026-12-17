@@ -44,6 +44,33 @@ pub struct PersistedInboxMessage {
     /// deserialize as `None` via the serde default.
     #[serde(default)]
     pub sender_label: Option<String>,
+    /// Set when this was written to a group, so it is not a private
+    /// message. `None` on rows from before there were groups.
+    #[serde(default)]
+    pub group: Option<PersistedGroup>,
+}
+
+/// Which group a message belongs to, and who in it wrote it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedGroup {
+    pub group_id_hex: String,
+    /// The same for everyone who got the message.
+    pub message_id_hex: String,
+    /// `user@host` from the member list.
+    pub sender: String,
+    /// That address is a contact of ours with other keys.
+    pub key_conflict: bool,
+}
+
+impl From<&dnsmesh_client::GroupMessage> for PersistedGroup {
+    fn from(g: &dnsmesh_client::GroupMessage) -> Self {
+        Self {
+            group_id_hex: hex::encode(g.group_id),
+            message_id_hex: hex::encode(g.message_id),
+            sender: g.sender.clone(),
+            key_conflict: g.key_conflict,
+        }
+    }
 }
 
 /// File name used for the per-identity append-only inbox log.
@@ -198,6 +225,7 @@ pub struct InboxRow {
     pub plaintext_utf8: String,
     pub plaintext_bytes: Vec<u8>,
     pub sender_label: Option<String>,
+    pub group: Option<PersistedGroup>,
     pub read: bool,
 }
 
@@ -231,6 +259,7 @@ pub async fn inbox_load(state: State<'_, AppState>) -> CommandResult<Vec<InboxRo
                 plaintext_utf8: m.plaintext_utf8,
                 plaintext_bytes: m.plaintext_bytes,
                 sender_label: m.sender_label,
+                group: m.group,
                 read,
             }
         })
@@ -499,6 +528,7 @@ mod tests {
             plaintext_utf8: format!("hello {id}"),
             plaintext_bytes: format!("hello {id}").into_bytes(),
             sender_label: None,
+            group: None,
         }
     }
 
@@ -779,6 +809,7 @@ mod tests {
                 plaintext_utf8: m.plaintext_utf8,
                 plaintext_bytes: m.plaintext_bytes,
                 sender_label: m.sender_label,
+                group: m.group,
             })
             .collect();
         assert_eq!(rows.len(), 2);

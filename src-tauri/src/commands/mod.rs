@@ -8,6 +8,7 @@
 
 pub mod backup;
 pub mod contacts;
+pub mod groups;
 pub mod identity;
 pub mod import_cli;
 pub mod inbox;

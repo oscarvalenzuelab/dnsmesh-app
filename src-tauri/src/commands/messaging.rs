@@ -12,7 +12,7 @@ use dnsmesh_client::addressing::{SLOT_COUNT, slot_domain};
 use dnsmesh_client::{DmpClient, InboxMessage, SendOptions};
 use dnsmesh_core::manifest::SlotManifest;
 
-use crate::commands::inbox::append_for_username;
+use crate::commands::inbox::{PersistedGroup, append_for_username};
 use crate::commands::intro::persisted_from;
 use crate::error::{CommandError, CommandResult};
 use crate::state::{AppState, build_reader};
@@ -28,7 +28,7 @@ use crate::state::{AppState, build_reader};
 /// own-zone claim record a receiver walking us via `receive_via_claim`
 /// has no concrete record to find — cross-zone first-contact silently
 /// fails. Adding the own-zone claim unconditionally closes that loop.
-fn build_send_provider_list(configured: &[String], own_zone: &str) -> Vec<String> {
+pub(crate) fn build_send_provider_list(configured: &[String], own_zone: &str) -> Vec<String> {
     let mut out: Vec<String> = configured.to_vec();
     if !out.iter().any(|z| z == own_zone) {
         out.push(own_zone.to_string());
@@ -182,6 +182,8 @@ pub struct InboxMessageView {
     pub plaintext_utf8: String,
     pub plaintext_bytes: Vec<u8>,
     pub sender_label: Option<String>,
+    /// Set when this was written to a group.
+    pub group: Option<PersistedGroup>,
 }
 
 impl From<InboxMessage> for InboxMessageView {
@@ -194,6 +196,7 @@ impl From<InboxMessage> for InboxMessageView {
             plaintext_utf8,
             plaintext_bytes: m.plaintext,
             sender_label: m.sender_label,
+            group: m.group.as_ref().map(PersistedGroup::from),
         }
     }
 }
@@ -555,6 +558,7 @@ mod tests {
             timestamp: 1_700_000_000,
             msg_id: [0xCD; 16],
             sender_label: Some("alice@mesh.local".to_string()),
+            group: None,
         };
         let view: InboxMessageView = m.into();
         assert_eq!(view.sender_signing_pk_hex, "ab".repeat(32));

@@ -92,6 +92,7 @@ impl From<dnsmesh_client::ClientError> for CommandError {
                 ),
                 json!({ "username": username, "addresses": addresses }),
             ),
+            CE::Group(msg) => Self::new("group", msg),
             CE::NoRecordFound { name } => Self::with_details(
                 "no_record_found",
                 format!("dns record not found at `{name}`"),

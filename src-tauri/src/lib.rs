@@ -84,6 +84,13 @@ pub fn run() {
             commands::messaging::send_message,
             commands::messaging::receive_messages,
             commands::messaging::receive_messages_diagnostic,
+            // groups
+            commands::groups::groups_list,
+            commands::groups::group_create,
+            commands::groups::group_change,
+            commands::groups::groups_sync,
+            commands::groups::group_send,
+            commands::groups::group_retry,
             // inbox (per-identity persistent store)
             commands::inbox::inbox_load,
             commands::inbox::inbox_append,
