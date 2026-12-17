@@ -382,14 +382,27 @@ pub async fn group_retry(
     let session = Session::of(&state, &args.identity).await?;
     session.must_publish()?;
     let _turn = OnItsWay::start(&args.msg_id_hex)?;
-    let row = find_row(&state, &session.username, &session.client, &args.msg_id_hex)
+    let mut row = find_row(&state, &session.username, &session.client, &args.msg_id_hex)
         .await?
         .ok_or_else(|| CommandError::new("validation", "that message is gone"))?;
     let group = row
         .group
-        .as_ref()
+        .as_mut()
         .ok_or_else(|| CommandError::new("validation", "that is not a group message"))?;
     let id = id_bytes(&group.group_id_hex)?;
+    // Whoever was taken off and added again since does not get messages from
+    // before, and may have other keys now.
+    let sent_at = row.timestamp;
+    let came_later: Vec<String> = session
+        .client
+        .groups()?
+        .into_iter()
+        .filter(|g| g.id == id)
+        .flat_map(|g| g.members)
+        .filter(|m| m.added_at > sent_at)
+        .map(|m| m.address)
+        .collect();
+    group.not_sent_to.retain(|a| !came_later.contains(a));
     deliver(&state, &session, &id, row, args.ttl_seconds).await
 }
 

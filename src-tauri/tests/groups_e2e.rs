@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use dnsmesh_app_lib::commands::groups::{
@@ -18,6 +19,7 @@ use dnsmesh_client::{Contact, DmpClient, DmpClientConfig};
 use dnsmesh_net::{DnsRecordWriter, InMemoryDnsStore, NetError};
 use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 use tauri::{App, Manager};
+use tokio::time::timeout;
 
 const ZONE: &str = "dmp.example.com";
 
@@ -289,8 +291,10 @@ async fn trying_again_leaves_out_those_who_have_it() {
     let add = GroupChange::Add {
         addresses: vec![kim.address()],
     };
+    kim.knows(&alice).await;
     alice.change(&id, add).await;
     alice.sync().await;
+    kim.check().await;
 
     // Nothing goes to an address whose keys are in doubt.
     let mut other_keys = contact_of(&kim).await;
@@ -316,7 +320,44 @@ async fn trying_again_leaves_out_those_who_have_it() {
     let again = group_retry(retry, alice.app.state()).await.unwrap();
     assert_eq!(again.reason, None);
     assert_eq!(writes() - start, 2 * one_copy);
+    kim.check().await;
+    let rows = inbox_load(kim.app.state()).await.unwrap();
+    assert_eq!(rows.len(), 1, "the copy went to kim, not to bob");
+    assert_eq!(rows[0].plaintext_utf8, "hello");
 }
+
+/// They may have other keys by then, and were not in the group when it was
+/// written.
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_leaves_out_those_who_were_added_since() {
+    let (alice, bob, id) = alice_and_bob().await;
+    alice.writer.down.store(true, Ordering::SeqCst);
+    let sent = group_send(alice.message(&id, "hello"), alice.app.state())
+        .await
+        .unwrap();
+    let row = sent.row.unwrap();
+    assert_eq!(row.group.unwrap().not_sent_to, [bob.address()]);
+    alice.writer.down.store(false, Ordering::SeqCst);
+
+    let address = bob.address();
+    alice.change(&id, GroupChange::Remove { address }).await;
+    // Group times are whole seconds.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let addresses = vec![bob.address()];
+    alice.change(&id, GroupChange::Add { addresses }).await;
+
+    let writes = alice.writer.writes.load(Ordering::SeqCst);
+    let retry = GroupRetryArgs {
+        identity: "alice".to_string(),
+        msg_id_hex: row.msg_id_hex,
+        ttl_seconds: MAX_MESSAGE_TTL_SECONDS,
+    };
+    group_retry(retry, alice.app.state()).await.unwrap();
+    assert_eq!(alice.writer.writes.load(Ordering::SeqCst), writes);
+}
+
+/// A test that has to wait longer than this has failed.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 /// The user switches while a message is on its way, and comes back.
 #[tokio::test(flavor = "multi_thread")]
@@ -326,12 +367,15 @@ async fn a_message_on_its_way_stays_with_its_identity() {
     let handle = alice.app.handle().clone();
     let message = alice.message(&id, "hello");
     let sending = tokio::spawn(async move { group_send(message, handle.state()).await });
-    let row = loop {
-        if let Some(row) = alice.sent().await.pop() {
-            break row;
+    let saved = async {
+        loop {
+            if let Some(row) = alice.sent().await.pop() {
+                break row;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     };
+    let row = timeout(PATIENCE, saved).await.unwrap();
     // This is all there is to see if the app dies now.
     assert_eq!(row.group.as_ref().unwrap().not_sent_to.len(), 1);
     let retry = GroupRetryArgs {
@@ -339,7 +383,8 @@ async fn a_message_on_its_way_stays_with_its_identity() {
         msg_id_hex: row.msg_id_hex.clone(),
         ttl_seconds: MAX_MESSAGE_TTL_SECONDS,
     };
-    let err = group_retry(retry, alice.app.state()).await.unwrap_err();
+    let second = timeout(PATIENCE, group_retry(retry, alice.app.state()));
+    let err = second.await.expect("waits for the first").unwrap_err();
     assert_eq!(err.message, "that message is still being sent");
 
     let state = alice.app.state::<AppState>();

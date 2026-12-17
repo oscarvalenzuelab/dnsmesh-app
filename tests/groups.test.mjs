@@ -147,8 +147,12 @@ test("a mail check brings new groups, and still brings mail when that fails", as
   await pollInbox();
   await settle();
   assert.equal(get(groups)[0].group_id_hex, "fresh");
-  api.groupsList = async () => { throw new Error("broken"); };
+  let failed = 0;
+  api.groupsList = async () => { failed++; throw new Error("broken"); };
   await pollInbox();
+  await settle();
+  assert.equal(failed, 1);
+  assert.equal(get(groups)[0].group_id_hex, "fresh");
   assert.deepEqual(get(inbox).map((r) => r.msg_id_hex), ["m2", "m1"]);
 });
 

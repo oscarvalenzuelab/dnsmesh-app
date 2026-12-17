@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { errorText, type GroupView } from "$lib/api";
   import { changeGroup } from "$lib/stores/groups";
 
@@ -7,12 +8,16 @@
   let busy = $state(false);
   let error = $state("");
 
+  // The user went to another page before the answer was saved.
+  let gone = false;
+  onDestroy(() => (gone = true));
+
   async function answer(kind: "join" | "ignore") {
     error = "";
     busy = true;
     try {
       const done = await changeGroup(group.group_id_hex, { kind });
-      if (done && kind === "join") onjoined();
+      if (done && kind === "join" && !gone) onjoined();
     } catch (err) {
       error = errorText(err);
     } finally {
@@ -27,7 +32,7 @@
   of your contacts.
 </p>
 <p class="muted small">
-  In it: {group.members.filter((m) => !m.is_me).map((m) => m.address).join(", ")}.
+  In it: {group.members.filter((m) => !m.is_me && !m.has_left).map((m) => m.address).join(", ")}.
   If you join, they can all write to you here.
 </p>
 {#if error}<p class="error small">{error}</p>{/if}

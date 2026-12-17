@@ -136,7 +136,7 @@
             {memberNotes(m, now, unreachable.has(m.address)).join(", ")}
           </span>
         </div>
-        {#if canEdit && !m.is_me}
+        {#if canEdit && !m.is_me && !m.has_left}
           {#if confirming === m.address}
             <div class="confirm">
               <span class="small">

@@ -12,7 +12,7 @@
     deleteMessages,
   } from "$lib/stores/inbox";
   import { contacts, refreshContacts } from "$lib/stores/contacts";
-  import { appendSent, deleteSent, showSent } from "$lib/stores/sent";
+  import { appendSent, deleteSent, hydrateSent, showSent } from "$lib/stores/sent";
   import {
     getGroupMessageLifetime,
     getMessageLifetime,
@@ -443,12 +443,14 @@
     body: string,
     turn: number,
   ): Promise<null> {
-    const { row, reason } = await api.groupSend(
-      identity,
-      groupId,
-      body,
-      getGroupMessageLifetime(identity),
-    );
+    const { row, reason } = await api
+      .groupSend(identity, groupId, body, getGroupMessageLifetime(identity))
+      .catch((err) => {
+        // If the user switched away and back meanwhile, the message was loaded
+        // from the log. It has been taken back, so load the log again.
+        if ($activeIdentity?.username === identity) void hydrateSent(identity);
+        throw err;
+      });
     if (row) showSent(identity, row);
     if (reason && composerTurn === turn) {
       sendError = `Not everyone got it: ${reason}`;
