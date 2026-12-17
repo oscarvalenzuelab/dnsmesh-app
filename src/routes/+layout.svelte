@@ -12,7 +12,13 @@
   import { clearInbox, hydrateInbox, pollInbox } from "$lib/stores/inbox";
   import { contacts, refreshContacts } from "$lib/stores/contacts";
   import { clearSent, hydrateSent } from "$lib/stores/sent";
-  import { clearIntros, introCount, refreshIntros } from "$lib/stores/intros";
+  import {
+    clearGroups,
+    refreshGroups,
+    requestCount,
+    syncGroups,
+  } from "$lib/stores/groups";
+  import { clearIntros, refreshIntros } from "$lib/stores/intros";
   import {
     api,
     isCommandError,
@@ -35,17 +41,22 @@
   let pollHandle: ReturnType<typeof setInterval> | null = null;
   const POLL_INTERVAL_MS = 60_000;
 
+  // Check for mail, then answer what groups want answered.
+  async function checkMail() {
+    await pollInbox();
+    await refreshIntros().catch((err) => {
+      // Background badge refresh failures are non-fatal — log,
+      // keep last-known-good count. Foreground /intro refresh
+      // surfaces the same error in `listError` via its own try.
+      console.warn("intro background refresh failed", err);
+    });
+    if (get(activeIdentity)) await syncGroups();
+  }
+
   function startPolling() {
     if (pollHandle !== null) return;
     pollHandle = setInterval(() => {
-      void pollInbox().then(() =>
-        refreshIntros().catch((err) => {
-          // Background badge refresh failures are non-fatal — log,
-          // keep last-known-good count. Foreground /intro refresh
-          // surfaces the same error in `listError` via its own try.
-          console.warn("intro background refresh failed", err);
-        }),
-      );
+      void checkMail();
     }, POLL_INTERVAL_MS);
   }
 
@@ -120,11 +131,10 @@
     void hydrateSent(ident.username);
     void hydrateInbox();
     void refreshContacts();
-    void pollInbox().then(() =>
-      refreshIntros().catch((err) => {
-        console.warn("intro initial refresh failed", err);
-      }),
+    void refreshGroups().catch((err) =>
+      console.warn("group initial refresh failed", err),
     );
+    void checkMail();
     startPolling();
     startRepublishHeartbeat();
     return () => {
@@ -132,6 +142,7 @@
       clearInbox();
       clearSent();
       clearIntros();
+      clearGroups();
       contacts.set([]);
       stopRepublishHeartbeat();
     };
@@ -412,11 +423,11 @@
           onclick={toggleOverflow}
           aria-haspopup="true"
           aria-expanded={overflowOpen}
-          aria-label={$introCount > 0 ? `Open menu (${$introCount} pending intros)` : "Open menu"}
+          aria-label={$requestCount > 0 ? `Open menu (${$requestCount} pending intros)` : "Open menu"}
           title="Menu"
         >
           ☰
-          {#if $introCount > 0}
+          {#if $requestCount > 0}
             <span class="hamburger-dot" aria-hidden="true"></span>
           {/if}
         </button>
@@ -425,8 +436,8 @@
             <button type="button" class="overflow-item" onclick={() => navTo("/")}>Chat</button>
             <button type="button" class="overflow-item intros-item" onclick={() => navTo("/intro")}>
               <span>Intros</span>
-              {#if $introCount > 0}
-                <span class="intro-badge" aria-label={`${$introCount} pending`}>{$introCount}</span>
+              {#if $requestCount > 0}
+                <span class="intro-badge" aria-label={`${$requestCount} pending`}>{$requestCount}</span>
               {/if}
             </button>
             <button type="button" class="overflow-item" onclick={() => navTo("/contacts")}>Contacts</button>

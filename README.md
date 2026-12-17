@@ -95,6 +95,8 @@ What ships in `0.1.0-alpha.1`:
   persistent JSONL log per identity so messages survive restarts.
 - **Compose** with reply context. Replying quotes the original sender,
   timestamp, and plaintext.
+- **Group chats** with up to 20 people, each with their own encrypted copy
+  (not in `0.1.0-alpha.1`; see the changelog).
 - **Contacts** with avatars, fetch-by-address (one-shot identity lookup
   + pin), manual add, and delete.
 - **TSIG-authenticated DNS UPDATE publish** (RFC 2136 + RFC 8945) for

@@ -12,18 +12,24 @@
     deleteMessages,
   } from "$lib/stores/inbox";
   import { contacts, refreshContacts } from "$lib/stores/contacts";
-  import { appendSent, deleteSent } from "$lib/stores/sent";
-  import { getMessageLifetime } from "$lib/messageLifetime";
-  import { introCount } from "$lib/stores/intros";
+  import { appendSent, deleteSent, showSent } from "$lib/stores/sent";
+  import {
+    getGroupMessageLifetime,
+    getMessageLifetime,
+  } from "$lib/messageLifetime";
+  import { requestCount } from "$lib/stores/groups";
+  import GroupDetails from "$lib/components/GroupDetails.svelte";
+  import NewGroup from "$lib/components/NewGroup.svelte";
   import {
     addressKey,
     conversations,
+    groupKey,
     indexContacts,
     type ChatMessage,
     type Conversation,
     UNKNOWN_KEY,
   } from "$lib/stores/conversations";
-  import { api, isCommandError, type ContactView } from "$lib/api";
+  import { api, errorText, isCommandError, type ContactView } from "$lib/api";
   import { PICKER_EMOJI, renderEmoticons } from "$lib/emoticons";
 
   // Selected conversation key. `null` means show the conversation list
@@ -39,6 +45,11 @@
   let composerTurn = 0;
   let sending = $state<boolean>(false);
   let sendError = $state<string>("");
+  // Dialogs about groups.
+  let newGroupOpen = $state<boolean>(false);
+  let groupDetailsOpen = $state<boolean>(false);
+  // Group messages that are being sent again, by id.
+  let retrying = $state<string[]>([]);
   let replyTo = $state<ChatMessage | null>(null);
   // Address to offer one-click pinning for when the reply fails with
   // `contact_not_found`. Set by `send()` when the active conversation
@@ -214,6 +225,8 @@
       username: c.username,
       domain: c.domain,
       contact: c,
+      groupId: null,
+      group: null,
       messages: [],
       lastTimestamp: 0,
       unread: 0,
@@ -261,6 +274,7 @@
     // chat B once it became active.
     threadMenuOpen = false;
     confirmingClear = false;
+    groupDetailsOpen = false;
   }
 
   // A deep link may name a contact by username alone. Use the full address as
@@ -302,6 +316,7 @@
       if (composerIdentity !== null && identity !== composerIdentity) {
         switchTo(null);
         drafts.clear();
+        newGroupOpen = false;
       }
       composerIdentity = identity;
     });
@@ -313,13 +328,16 @@
 
   async function send() {
     sendError = "";
-    if (!activeConversation || !activeConversation.username) {
+    const groupId = activeConversation?.groupId ?? null;
+    if (!activeConversation || (!activeConversation.username && !groupId)) {
       sendError = "Pick a contact to send to.";
       return;
     }
-    const recipient = activeConversation.domain
-      ? `${activeConversation.username}@${activeConversation.domain}`
-      : activeConversation.username;
+    const recipient = groupId
+      ? activeConversation.label
+      : activeConversation.domain
+        ? `${activeConversation.username}@${activeConversation.domain}`
+        : (activeConversation.username ?? "");
     const body = replyTo
       ? quoteReply(replyTo) + "\n\n" + draft
       : draft;
@@ -341,19 +359,21 @@
     const typedIn = draftKey(activeConversation.key);
     sending = true;
     try {
-      const result = await api.sendMessage(
-        identityAtSend,
-        recipient,
-        body,
-        getMessageLifetime(identityAtSend),
-      );
+      const result = groupId
+        ? await sendToGroup(identityAtSend, groupId, body, turn)
+        : await api.sendMessage(
+            identityAtSend,
+            recipient,
+            body,
+            getMessageLifetime(identityAtSend),
+          );
       // Only persist the sent row if that identity is still active. A
       // mid-send switch means the row belongs to a different per-
       // identity store and should be dropped (or, in a future revision,
       // deferred until that identity is next unlocked).
       const identityNow = $activeIdentity?.username ?? null;
       const sameIdentity = identityNow === identityAtSend;
-      if (sameIdentity) {
+      if (sameIdentity && result) {
         void appendSent(identityAtSend, {
           msg_id_hex: result.msg_id_hex,
           recipient,
@@ -364,7 +384,7 @@
       // The message went out, but a claim that did not publish means an
       // un-pinned recipient cannot find it. Saying nothing here looks
       // exactly like a clean send.
-      const undiscoverable = result.undiscoverable_via ?? [];
+      const undiscoverable = result?.undiscoverable_via ?? [];
       if (undiscoverable.length > 0 && sameIdentity) {
         sendError =
           `Message to ${recipient} sent, but it could not be announced in ` +
@@ -415,6 +435,50 @@
     }
   }
 
+  // The backend saves group messages itself, together with who did not get
+  // them.
+  async function sendToGroup(
+    identity: string,
+    groupId: string,
+    body: string,
+    turn: number,
+  ): Promise<null> {
+    const { row, reason } = await api.groupSend(
+      identity,
+      groupId,
+      body,
+      getGroupMessageLifetime(identity),
+    );
+    if (row) showSent(identity, row);
+    if (reason && composerTurn === turn) {
+      sendError = `Not everyone got it: ${reason}`;
+    }
+    return null;
+  }
+
+  async function retryGroupMessage(m: ChatMessage) {
+    const identity = $activeIdentity?.username;
+    if (!identity || retrying.includes(m.msg_id_hex)) return;
+    const turn = composerTurn;
+    sendError = "";
+    retrying = [...retrying, m.msg_id_hex];
+    try {
+      const { row, reason } = await api.groupRetry(
+        identity,
+        m.msg_id_hex,
+        getGroupMessageLifetime(identity),
+      );
+      if (row) showSent(identity, row);
+      if (reason && composerTurn === turn) {
+        sendError = `Not everyone got it: ${reason}`;
+      }
+    } catch (err) {
+      if (composerTurn === turn) sendError = errorText(err);
+    } finally {
+      retrying = retrying.filter((id) => id !== m.msg_id_hex);
+    }
+  }
+
   async function pinAndRetry() {
     if (!pinPromptAddress) return;
     const turn = composerTurn;
@@ -455,7 +519,9 @@
   }
 
   function quoteReply(m: ChatMessage): string {
-    const head = `> [reply to ${m.msg_id_hex.slice(0, 12)} @ ${formatTimestamp(m.timestamp)}]`;
+    // In a group everyone's copy has another id, so name the writer instead.
+    const to = m.sender ?? m.msg_id_hex.slice(0, 12);
+    const head = `> [reply to ${to} @ ${formatTimestamp(m.timestamp)}]`;
     const body = m.plaintext_utf8
       .split("\n")
       .map((line) => "> " + line)
@@ -500,6 +566,13 @@
     const opener = pickerOpenerEl;
     pickerOpenerEl = null;
     tick().then(() => opener?.focus());
+  }
+
+  function openNewGroup() {
+    // The next dialog takes the focus, so do not hand it back.
+    pickerOpenerEl = null;
+    closePicker();
+    newGroupOpen = true;
   }
 
   // Escape handler attached to the dialog itself rather than the
@@ -586,8 +659,14 @@
   function previewPrefix(c: Conversation): string {
     const last = c.messages[c.messages.length - 1];
     if (!last) return "";
-    return last.direction === "out" ? "You: " : "";
+    if (last.direction === "out") return "You: ";
+    return last.sender ? `${last.sender.split("@")[0]}: ` : "";
   }
+
+  // People in the group now, with the user.
+  const peopleInGroup = $derived(
+    activeConversation?.group?.members.filter((m) => !m.has_left).length ?? 0,
+  );
 
   const showList = $derived(!isNarrow || activeKey === null);
   const showThread = $derived(!isNarrow || activeKey !== null);
@@ -618,17 +697,17 @@
             title="New chat"
           >+ New chat</button>
         </div>
-        {#if $introCount > 0}
+        {#if $requestCount > 0}
           <button
             type="button"
             class="intro-banner"
             onclick={() => goto("/intro")}
           >
-            <span class="intro-banner-count">{$introCount}</span>
+            <span class="intro-banner-count">{$requestCount}</span>
             <span class="intro-banner-text">
-              {$introCount === 1
-                ? "1 message from a new sender — review →"
-                : `${$introCount} messages from new senders — review →`}
+              {$requestCount === 1
+                ? "1 request from a new sender — review →"
+                : `${$requestCount} requests from new senders — review →`}
             </span>
           </button>
         {/if}
@@ -661,6 +740,7 @@
                 >
                   <div class="conv-row-top">
                     <span class="conv-label" class:unknown={conv.key === UNKNOWN_KEY}>
+                      {#if conv.groupId}<span aria-label="Group">👥</span>{/if}
                       {conv.label}
                     </span>
                     <span class="conv-time">{formatTimestamp(conv.lastTimestamp)}</span>
@@ -687,7 +767,11 @@
       <section class="thread-pane">
         {#if !activeConversation}
           <div class="empty-thread">
-            <p class="muted">Select a conversation to start chatting.</p>
+            {#if isNarrow}
+              <button type="button" onclick={closeConversation}>Back to chats</button>
+            {:else}
+              <p class="muted">Select a conversation to start chatting.</p>
+            {/if}
           </div>
         {:else}
           <header class="thread-head">
@@ -705,6 +789,13 @@
                 <span class="thread-sub muted small">
                   Senders not pinned to a contact
                 </span>
+              {/if}
+              {#if activeConversation.group}
+                <button
+                  type="button"
+                  class="thread-people"
+                  onclick={() => (groupDetailsOpen = true)}
+                >{peopleInGroup === 1 ? "1 person" : `${peopleInGroup} people`}</button>
               {/if}
             </div>
             <div class="thread-menu-wrap">
@@ -730,7 +821,11 @@
                       {clearing ? "Clearing…" : "Clear chat"}
                     </button>
                   {:else}
-                    <p class="thread-menu-prompt">Clear all messages with this contact?</p>
+                    <p class="thread-menu-prompt">
+                      {activeConversation.groupId
+                        ? "Clear all messages of this group here?"
+                        : "Clear all messages with this contact?"}
+                    </p>
                     <button
                       bind:this={confirmClearBtn}
                       type="button"
@@ -768,6 +863,15 @@
                       <code>{m.sender_spk_hex.slice(0, 16)}…</code>
                     </div>
                   {/if}
+                  {#if m.sender}
+                    <div class="bubble-sender">{m.sender}</div>
+                  {/if}
+                  {#if m.key_conflict}
+                    <div class="bubble-warn">
+                      This may be somebody else. Your contact with this address
+                      has other keys.
+                    </div>
+                  {/if}
                   <div class="bubble-body">{renderEmoticons(m.plaintext_utf8)}</div>
                   <div class="bubble-meta">
                     <span class="bubble-time">{formatBubbleTimestamp(m.timestamp)}</span>
@@ -779,6 +883,21 @@
                       >Reply</button>
                     {/if}
                   </div>
+                  {#if m.not_sent_to?.length}
+                    <div class="bubble-missing">
+                      {#if retrying.includes(m.msg_id_hex)}
+                        Sending again…
+                      {:else}
+                        Not sent to {m.not_sent_to.join(", ")}.
+                        {#if activeConversation.group?.state === "joined"}
+                          <button
+                            type="button"
+                            onclick={() => retryGroupMessage(m)}
+                          >Try again</button>
+                        {/if}
+                      {/if}
+                    </div>
+                  {/if}
                 </div>
               </div>
             {/each}
@@ -790,7 +909,23 @@
                 Pin one of these senders as a contact to reply.
               </p>
             </div>
-          {:else if !activeConversation.domain}
+          {:else if activeConversation.groupId && (activeConversation.group?.state !== "joined" || peopleInGroup < 2)}
+            <div class="composer-disabled">
+              <p class="muted small">
+                {#if activeConversation.group?.state === "closed"}
+                  This group is closed.
+                {:else if activeConversation.group?.state === "left"}
+                  You left this group.
+                {:else if activeConversation.group?.state === "invited"}
+                  You were added again. <a href="/intro">Join or ignore</a>
+                {:else if activeConversation.group}
+                  Nobody else is in this group.
+                {:else}
+                  This group is not on this device any more.
+                {/if}
+              </p>
+            </div>
+          {:else if !activeConversation.groupId && !activeConversation.domain}
             <div class="composer-disabled">
               <p class="muted small">
                 These old messages don't say which {activeConversation.username}
@@ -857,7 +992,7 @@
                   bind:this={composerEl}
                   bind:value={draft}
                   onkeydown={onComposerKeydown}
-                  placeholder={`Message ${activeConversation.username}…`}
+                  placeholder={`Message ${activeConversation.username ?? activeConversation.label}…`}
                   rows="1"
                   disabled={sending || pinning}
                 ></textarea>
@@ -895,6 +1030,11 @@
         <button type="button" class="icon-close" onclick={closePicker} aria-label="Close">×</button>
       </header>
       <div class="picker-body">
+        <button
+          type="button"
+          class="new-group"
+          onclick={openNewGroup}
+        >👥 New group</button>
         <label class="search-label">
           <span>Search contacts</span>
           <input
@@ -937,6 +1077,21 @@
         </form>
       </div>
     </div>
+  {/if}
+  {#if newGroupOpen}
+    <NewGroup
+      onclose={() => (newGroupOpen = false)}
+      oncreated={(id) => {
+        newGroupOpen = false;
+        void openConversation(groupKey(id));
+      }}
+    />
+  {/if}
+  {#if groupDetailsOpen && activeConversation?.group}
+    <GroupDetails
+      group={activeConversation.group}
+      onclose={() => (groupDetailsOpen = false)}
+    />
   {/if}
 {/if}
 
@@ -1218,6 +1373,39 @@
     font-size: 11px;
     color: var(--muted);
     margin-bottom: 0.25rem;
+  }
+  .bubble-warn {
+    font-size: 11.5px;
+    color: var(--warn);
+    margin-bottom: 0.25rem;
+  }
+  .bubble-missing {
+    margin-top: 0.3rem;
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+  }
+  .bubble-missing button {
+    background: transparent;
+    border: 0;
+    padding: 0 0.2rem;
+    min-height: 0;
+    color: inherit;
+    font-size: inherit;
+    font-weight: 700;
+    text-decoration: underline;
+  }
+  .thread-people {
+    align-self: flex-start;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    min-height: 0;
+    font-size: 12px;
+    color: var(--accent);
+  }
+  .new-group {
+    width: 100%;
+    margin-bottom: 0.8rem;
   }
   .bubble-body {
     font-size: 13.5px;

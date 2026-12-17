@@ -17,6 +17,13 @@ breaking wire-format changes there will be reflected here.
 
 ### Added
 
+- Group chats with up to 20 people. Use **+ New chat**, then **New group**.
+  Each person gets their own encrypted copy. If some copies fail, the message
+  says who did not get it and can be sent again to just them. Groups made by
+  people who are not your contacts wait under Intros. Everyone in a group needs
+  this version or newer.
+- Settings has a separate choice for how long group messages wait. The default
+  is about one day.
 - Settings lets you choose how long a message waits for the other person,
   from one hour (the default) to about one day. It used to be five minutes, so a
   message was lost if the other person's app was closed for longer (#56).

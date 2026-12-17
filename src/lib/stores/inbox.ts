@@ -5,6 +5,7 @@
 import { writable, get } from "svelte/store";
 import { api, type InboxRow } from "$lib/api";
 import { activeIdentity } from "$lib/stores/identity";
+import { refreshGroups } from "$lib/stores/groups";
 
 export const inbox = writable<InboxRow[]>([]);
 export const inboxError = writable<string | null>(null);
@@ -85,6 +86,12 @@ async function pullMessages(start: number, username: string): Promise<number> {
   inboxError.set(null);
   try {
     const { messages: fresh, save_error } = await api.receiveMessages();
+    // A check can bring new groups and member lists.
+    if (isCurrent(start, username)) {
+      await refreshGroups().catch((err) =>
+        console.warn("group refresh failed", err),
+      );
+    }
     // The backend has already saved these to the inbox of the identity the
     // check started with. After a lock or switch, the list on screen may
     // have loaded before that save, so load it again.

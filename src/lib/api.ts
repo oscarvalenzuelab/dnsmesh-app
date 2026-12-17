@@ -15,6 +15,7 @@ export type CommandErrorKind =
   | "contact_not_found"
   | "ambiguous_contact"
   | "publish_failed"
+  | "group"
   | "no_record_found"
   | "verify_failed"
   | "io"
@@ -31,6 +32,12 @@ export interface CommandError {
   message: string;
   /** Variant-specific structured payload when present. */
   details?: Record<string, unknown> | null;
+}
+
+/// What to tell the user about a failed call.
+export function errorText(err: unknown): string {
+  if (isCommandError(err) || err instanceof Error) return err.message;
+  return String(err);
 }
 
 export function isCommandError(value: unknown): value is CommandError {
@@ -67,6 +74,14 @@ export interface SentRowDto {
   recipient: string;
   timestamp: number;
   plaintext_utf8: string;
+  /** Set when this was written to a group. `recipient` is empty then. */
+  group?: SentGroup | null;
+}
+
+export interface SentGroup {
+  group_id_hex: string;
+  /** Addresses whose copy did not go out. */
+  not_sent_to: string[];
 }
 
 export interface InitOrUnlockArgs {
@@ -199,6 +214,39 @@ export const api = {
   receiveMessages: (): Promise<ReceiveMessagesResult> =>
     invoke("receive_messages"),
 
+  // groups. `identity` is who the user is acting as, as for `sendMessage`.
+  groupsList: (identity: string): Promise<GroupView[]> =>
+    invoke("groups_list", { args: { identity } }),
+  groupCreate: (
+    identity: string,
+    name: string,
+    members: string[],
+  ): Promise<GroupView> =>
+    invoke("group_create", { args: { identity, name, members } }),
+  groupChange: (
+    identity: string,
+    group_id_hex: string,
+    change: GroupChange,
+  ): Promise<void> =>
+    invoke("group_change", { args: { identity, group_id_hex, change } }),
+  groupsSync: (identity: string): Promise<GroupFailure[]> =>
+    invoke("groups_sync", { args: { identity } }),
+  groupSend: (
+    identity: string,
+    group_id_hex: string,
+    plaintext: string,
+    ttl_seconds: number,
+  ): Promise<GroupSendResult> =>
+    invoke("group_send", {
+      args: { identity, group_id_hex, plaintext, ttl_seconds },
+    }),
+  groupRetry: (
+    identity: string,
+    msg_id_hex: string,
+    ttl_seconds: number,
+  ): Promise<GroupSendResult> =>
+    invoke("group_retry", { args: { identity, msg_id_hex, ttl_seconds } }),
+
   // nodes
   listKnownResolvers: (): Promise<ResolverInfo[]> =>
     invoke("list_known_resolvers"),
@@ -323,6 +371,8 @@ export interface InboxMessageView {
    * otherwise.
    */
   sender_label: string | null;
+  /** Set when this was written to a group. */
+  group: MessageGroup | null;
 }
 
 // Persisted inbox row from `<identity-dir>/inbox.jsonl`. Same payload as
@@ -334,6 +384,18 @@ export interface PersistedInboxMessage {
   plaintext_utf8: string;
   plaintext_bytes: number[];
   sender_label: string | null;
+  group: MessageGroup | null;
+}
+
+/** Which group a message belongs to, and who in it wrote it. */
+export interface MessageGroup {
+  group_id_hex: string;
+  /** The same for everyone who got the message. */
+  message_id_hex: string;
+  /** `user@host` from the member list. */
+  sender: string;
+  /** That address is a contact of ours with other keys. */
+  key_conflict: boolean;
 }
 
 // Inbox row + `read` flag derived from the per-identity read-state file.
@@ -349,6 +411,52 @@ export interface InboxAppendResult {
 // `inbox_delete` is idempotent; `removed` counts the ids that were present.
 export interface InboxDeleteResult {
   removed: number;
+}
+
+// --- Groups ---------------------------------------------------------------
+
+export interface GroupView {
+  group_id_hex: string;
+  name: string;
+  state: "invited" | "joined" | "left" | "closed";
+  /** The user runs this group. */
+  owned: boolean;
+  /** Address of whoever runs it. */
+  owner: string;
+  members: GroupMember[];
+}
+
+export interface GroupMember {
+  address: string;
+  signing_pk_hex: string;
+  is_owner: boolean;
+  is_me: boolean;
+  /** Whether they answered the invite. `null` when we cannot know. */
+  joined: boolean | null;
+  /** Unix seconds. */
+  added_at: number;
+  has_left: boolean;
+  key_conflict: boolean;
+  blocked: boolean;
+}
+
+export type GroupChange =
+  | { kind: "add"; addresses: string[] }
+  | { kind: "remove"; address: string }
+  | { kind: "rename"; name: string }
+  | { kind: "close" | "join" | "ignore" | "leave" };
+
+export interface GroupFailure {
+  group_id_hex: string;
+  address: string;
+  reason: string;
+}
+
+export interface GroupSendResult {
+  /** The message as saved now. `null` when it was deleted meanwhile. */
+  row: SentRowDto | null;
+  /** Why the first person who did not get a copy did not. */
+  reason: string | null;
 }
 
 // --- Intro queue ----------------------------------------------------------

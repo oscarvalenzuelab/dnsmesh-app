@@ -2,19 +2,25 @@
 // conversations. Keyed by the contact's full address when the sender's key
 // belongs to a pinned contact, by `label:user@host` for other senders whose
 // address was verified, and by one "unknown senders" bucket for the rest.
-// Sent messages go by the address they were sent to.
+// Sent messages go by the address they were sent to. Every group has a thread
+// of its own, whoever wrote the messages.
 
 import { derived, type Readable } from "svelte/store";
 import { contacts } from "$lib/stores/contacts";
+import { groups } from "$lib/stores/groups";
 import { inbox } from "$lib/stores/inbox";
 import { sent, type SentRow } from "$lib/stores/sent";
-import type { ContactView, InboxRow } from "$lib/api";
+import type { ContactView, GroupView, InboxRow } from "$lib/api";
 
 export const UNKNOWN_KEY = "__unknown__";
 
 /// Full address of a contact, lowercased so it can be compared.
 export function addressKey(c: { username: string; domain: string }): string {
   return `${c.username}@${c.domain}`.toLowerCase();
+}
+
+export function groupKey(groupId: string): string {
+  return `group:${groupId}`;
 }
 
 /// Contacts by full address and by bare username. A username that several
@@ -40,6 +46,12 @@ export interface ChatMessage {
   // Only set for incoming messages from unpinned senders (when the
   // contact lookup misses) so the thread can show the raw SPK.
   sender_spk_hex?: string;
+  // Group messages only: who wrote it, and whether that address is a contact
+  // with other keys.
+  sender?: string;
+  key_conflict?: boolean;
+  // Own group messages only: whose copy did not go out.
+  not_sent_to?: string[];
 }
 
 export interface Conversation {
@@ -50,6 +62,10 @@ export interface Conversation {
   username: string | null; // null for unknown bucket
   domain: string | null;
   contact: ContactView | null;
+  // Set for a group chat. `group` is null when the group is not known here,
+  // for example because its list has not been read yet.
+  groupId: string | null;
+  group: GroupView | null;
   messages: ChatMessage[];
   lastTimestamp: number;
   unread: number;
@@ -87,8 +103,8 @@ function outToMessage(row: SentRow): ChatMessage {
 }
 
 export const conversations: Readable<Conversation[]> = derived(
-  [inbox, sent, contacts],
-  ([$inbox, $sent, $contacts]) => {
+  [inbox, sent, contacts, groups],
+  ([$inbox, $sent, $contacts, $groups]) => {
     const bySpk = new Map<string, ContactView>();
     const byAddress = indexContacts($contacts);
     for (const c of $contacts) {
@@ -112,6 +128,8 @@ export const conversations: Readable<Conversation[]> = derived(
         username,
         domain,
         contact,
+        groupId: null,
+        group: null,
         messages: [],
         lastTimestamp: 0,
         unread: 0,
@@ -121,7 +139,37 @@ export const conversations: Readable<Conversation[]> = derived(
       return fresh;
     }
 
+    const groupsById = new Map($groups.map((g) => [g.group_id_hex, g]));
+    function groupBucket(groupId: string): Conversation {
+      const group = groupsById.get(groupId) ?? null;
+      const bucket = ensureBucket(
+        groupKey(groupId),
+        group?.name ?? "Group",
+        null,
+        null,
+        null,
+      );
+      bucket.groupId = groupId;
+      bucket.group = group;
+      return bucket;
+    }
+
+    // A group the user is in has a thread before anybody writes. One that
+    // ended stays only as long as there is something to read.
+    for (const group of $groups) {
+      if (group.state === "joined") groupBucket(group.group_id_hex);
+    }
+
     for (const row of $inbox) {
+      if (row.group) {
+        groupBucket(row.group.group_id_hex).messages.push({
+          ...inToMessage(row, null),
+          sender_spk_hex: undefined,
+          sender: row.group.sender,
+          key_conflict: row.group.key_conflict,
+        });
+        continue;
+      }
       const spk = row.sender_signing_pk_hex.toLowerCase();
       // One person can be pinned at two addresses with the same key. The
       // verified label says which address this message came from.
@@ -172,6 +220,13 @@ export const conversations: Readable<Conversation[]> = derived(
     }
 
     for (const row of $sent) {
+      if (row.group) {
+        groupBucket(row.group.group_id_hex).messages.push({
+          ...outToMessage(row),
+          not_sent_to: row.group.not_sent_to,
+        });
+        continue;
+      }
       const recipient = row.recipient.toLowerCase();
       const contact = byAddress.get(recipient) ?? null;
       const [username, domain] = recipient.split("@");
@@ -191,7 +246,9 @@ export const conversations: Readable<Conversation[]> = derived(
     for (const bucket of buckets.values()) {
       bucket.messages.sort((a, b) => a.timestamp - b.timestamp);
       const last = bucket.messages[bucket.messages.length - 1];
-      bucket.lastTimestamp = last ? last.timestamp : 0;
+      const addedToGroup =
+        bucket.group?.members.find((m) => m.is_me)?.added_at ?? 0;
+      bucket.lastTimestamp = last ? last.timestamp : addedToGroup;
       bucket.unread = bucket.messages.filter(
         (m) => m.direction === "in" && !m.read,
       ).length;
