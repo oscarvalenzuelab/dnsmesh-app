@@ -24,6 +24,7 @@
 
   const open = $derived(group.state === "joined");
   const canEdit = $derived(open && group.owned);
+  const inGroup = $derived(group.members.filter((m) => !m.has_left));
   const unreachable = $derived(
     new Set(
       $groupFailures
@@ -40,9 +41,9 @@
     error = "";
     busy = true;
     try {
-      await changeGroup(group.group_id_hex, what);
+      const done = await changeGroup(group.group_id_hex, what);
       confirming = null;
-      return true;
+      return done;
     } catch (err) {
       error = errorText(err);
       return false;
@@ -97,7 +98,7 @@
           <button
             type="button"
             onclick={() => (adding = true)}
-            disabled={busy || group.members.length >= MAX_GROUP_PEOPLE}
+            disabled={busy || inGroup.length >= MAX_GROUP_PEOPLE}
           >Add people</button>
         {/if}
       </div>
@@ -106,8 +107,8 @@
       <form class="add" onsubmit={(e) => { e.preventDefault(); void add(); }}>
         <ContactChecklist
           bind:selected
-          exclude={group.members.filter((m) => !m.has_left).map((m) => m.address)}
-          max={MAX_GROUP_PEOPLE - group.members.filter((m) => !m.has_left).length}
+          exclude={inGroup.map((m) => m.address)}
+          max={MAX_GROUP_PEOPLE - inGroup.length}
           disabled={busy}
         />
         <p class="muted small">They do not get messages from before now.</p>
@@ -139,7 +140,8 @@
           {#if confirming === m.address}
             <div class="confirm">
               <span class="small">
-                They get no new messages. They keep what they already have.
+                New messages to them stop once everyone has the new list. They
+                keep what they already have.
               </span>
               <div class="row">
                 <button
@@ -167,7 +169,7 @@
       <p class="small">
         {group.owned
           ? "The group ends for everyone. People keep the messages they have."
-          : "Everyone is told that you left. You keep the messages you have."}
+          : "The others are told that you left. You keep the messages you have."}
       </p>
       <div class="row">
         <button type="button" class="danger" onclick={end} disabled={busy}>

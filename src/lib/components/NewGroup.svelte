@@ -18,7 +18,8 @@
     error = "";
     busy = true;
     try {
-      oncreated(await createGroup(name.trim(), selected));
+      const id = await createGroup(name.trim(), selected);
+      if (id) oncreated(id);
     } catch (err) {
       error = errorText(err);
     } finally {

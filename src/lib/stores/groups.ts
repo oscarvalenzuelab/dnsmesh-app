@@ -69,24 +69,45 @@ export async function syncGroups(): Promise<void> {
   }
 }
 
-/// Make a group and invite `members`. Returns its id.
+// Run `change`, then show it and tell the others. Returns what it returned, or
+// null when the user locked or switched meanwhile. The next mail check of that
+// identity tells the others then.
+async function changing<T>(
+  change: (identity: string) => Promise<T>,
+): Promise<{ done: T } | null> {
+  const start = session;
+  const done = await change(currentIdentity());
+  if (session !== start) return null;
+  // The change is made, whatever comes of showing it.
+  await refreshGroups().catch((err) =>
+    console.warn("group refresh failed", err),
+  );
+  if (session !== start) return null;
+  void syncGroups();
+  return { done };
+}
+
+/// Make a group and invite `members`. Returns its id, or null when another
+/// identity is active by now.
 export async function createGroup(
   name: string,
   members: string[],
-): Promise<string> {
-  const made = await api.groupCreate(currentIdentity(), name, members);
-  await refreshGroups();
-  void syncGroups();
-  return made.group_id_hex;
+): Promise<string | null> {
+  const made = await changing((identity) =>
+    api.groupCreate(identity, name, members),
+  );
+  return made?.done.group_id_hex ?? null;
 }
 
+/// Returns false when another identity is active by now.
 export async function changeGroup(
   groupId: string,
   change: GroupChange,
-): Promise<void> {
-  await api.groupChange(currentIdentity(), groupId, change);
-  await refreshGroups();
-  void syncGroups();
+): Promise<boolean> {
+  const made = await changing((identity) =>
+    api.groupChange(identity, groupId, change),
+  );
+  return made !== null;
 }
 
 export function clearGroups(): void {

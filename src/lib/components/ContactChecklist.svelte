@@ -18,6 +18,12 @@
 
   let query = $state("");
 
+  // Not `bind:group`: that forgets people the search has hidden.
+  function toggle(address: string, on: boolean) {
+    const others = selected.filter((a) => a !== address);
+    selected = on ? [...others, address] : others;
+  }
+
   const available = $derived.by(() => {
     const taken = new Set(exclude.map((a) => a.toLowerCase()));
     return $contacts.map(addressKey).filter((a) => !taken.has(a));
@@ -49,8 +55,8 @@
         <label>
           <input
             type="checkbox"
-            value={address}
-            bind:group={selected}
+            checked={selected.includes(address)}
+            onchange={(e) => toggle(address, e.currentTarget.checked)}
             disabled={disabled ||
               (selected.length >= max && !selected.includes(address))}
           />

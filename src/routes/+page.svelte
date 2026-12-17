@@ -921,7 +921,7 @@
                 {:else if activeConversation.group}
                   Nobody else is in this group.
                 {:else}
-                  This group is not on this device any more.
+                  The details of this group are not available.
                 {/if}
               </p>
             </div>

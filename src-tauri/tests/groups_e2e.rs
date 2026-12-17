@@ -26,6 +26,8 @@ struct Switch {
     store: Arc<InMemoryDnsStore>,
     down: AtomicBool,
     writes: AtomicUsize,
+    /// Taken for writing, it makes every publish wait.
+    gate: tokio::sync::RwLock<()>,
 }
 
 #[async_trait]
@@ -36,6 +38,7 @@ impl DnsRecordWriter for Switch {
         value: &str,
         ttl: u32,
     ) -> Result<bool, NetError> {
+        let _open = self.gate.read().await;
         if self.down.load(Ordering::SeqCst) {
             return Ok(false);
         }
@@ -74,6 +77,7 @@ impl Person {
             store: store.clone(),
             down: AtomicBool::new(false),
             writes: AtomicUsize::new(0),
+            gate: tokio::sync::RwLock::new(()),
         });
         let client = DmpClient::new(DmpClientConfig {
             username: name.to_string(),
@@ -119,14 +123,7 @@ impl Person {
     }
 
     async fn knows(&self, other: &Self) {
-        let client = other.client().await;
-        let key = |hex: String| hex::decode(hex).unwrap().try_into().unwrap();
-        let contact = Contact {
-            username: other.name.to_string(),
-            x25519_pk: key(client.x25519_public_key_hex()),
-            ed25519_spk: key(client.ed25519_signing_public_key_hex()),
-            domain: ZONE.to_string(),
-        };
+        let contact = contact_of(other).await;
         self.client().await.add_contact(contact).await.unwrap();
     }
 
@@ -167,6 +164,17 @@ impl Person {
         sent_load(SentLoadArgs { ttl_hours: Some(1) }, self.app.state())
             .await
             .unwrap()
+    }
+}
+
+async fn contact_of(person: &Person) -> Contact {
+    let client = person.client().await;
+    let key = |hex: String| hex::decode(hex).unwrap().try_into().unwrap();
+    Contact {
+        username: person.name.to_string(),
+        x25519_pk: key(client.x25519_public_key_hex()),
+        ed25519_spk: key(client.ed25519_signing_public_key_hex()),
+        domain: ZONE.to_string(),
     }
 }
 
@@ -216,6 +224,7 @@ async fn a_group_message_is_saved_with_its_group_on_both_sides() {
     let kept = alice.sent().await;
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].group, row.group);
+    assert_eq!(kept[0].group.as_ref().unwrap().group_id_hex, id);
 
     bob.check().await;
     let rows = inbox_load(bob.app.state()).await.unwrap();
@@ -270,6 +279,86 @@ async fn a_failed_copy_can_be_sent_again_under_the_same_id() {
         rows[0].group.as_ref().unwrap().message_id_hex,
         row.msg_id_hex
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_leaves_out_those_who_have_it() {
+    let (alice, bob, id) = alice_and_bob().await;
+    let kim = Person::new("kim", &alice.writer.store).await;
+    alice.knows(&kim).await;
+    let add = GroupChange::Add {
+        addresses: vec![kim.address()],
+    };
+    alice.change(&id, add).await;
+    alice.sync().await;
+
+    // Nothing goes to an address whose keys are in doubt.
+    let mut other_keys = contact_of(&kim).await;
+    other_keys.ed25519_spk = contact_of(&bob).await.ed25519_spk;
+    other_keys.x25519_pk = contact_of(&bob).await.x25519_pk;
+    alice.client().await.add_contact(other_keys).await.unwrap();
+    let writes = || alice.writer.writes.load(Ordering::SeqCst);
+    let start = writes();
+    let sent = group_send(alice.message(&id, "hello"), alice.app.state())
+        .await
+        .unwrap();
+    let row = sent.row.unwrap();
+    assert_eq!(row.group.unwrap().not_sent_to, [kim.address()]);
+    let one_copy = writes() - start;
+    assert!(one_copy > 0);
+
+    alice.knows(&kim).await;
+    let retry = GroupRetryArgs {
+        identity: "alice".to_string(),
+        msg_id_hex: row.msg_id_hex,
+        ttl_seconds: MAX_MESSAGE_TTL_SECONDS,
+    };
+    let again = group_retry(retry, alice.app.state()).await.unwrap();
+    assert_eq!(again.reason, None);
+    assert_eq!(writes() - start, 2 * one_copy);
+}
+
+/// The user switches while a message is on its way, and comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_on_its_way_stays_with_its_identity() {
+    let (alice, _bob, id) = alice_and_bob().await;
+    let shut = alice.writer.gate.write().await;
+    let handle = alice.app.handle().clone();
+    let message = alice.message(&id, "hello");
+    let sending = tokio::spawn(async move { group_send(message, handle.state()).await });
+    let row = loop {
+        if let Some(row) = alice.sent().await.pop() {
+            break row;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    };
+    // This is all there is to see if the app dies now.
+    assert_eq!(row.group.as_ref().unwrap().not_sent_to.len(), 1);
+    let retry = GroupRetryArgs {
+        identity: "alice".to_string(),
+        msg_id_hex: row.msg_id_hex.clone(),
+        ttl_seconds: MAX_MESSAGE_TTL_SECONDS,
+    };
+    let err = group_retry(retry, alice.app.state()).await.unwrap_err();
+    assert_eq!(err.message, "that message is still being sent");
+
+    let state = alice.app.state::<AppState>();
+    let session = state.active.write().await.take();
+    let dave = InitOrUnlockArgs {
+        username: "dave".to_string(),
+        passphrase: "correct horse battery staple".to_string(),
+        domain: Some(ZONE.to_string()),
+        confirm_pin_verifier: false,
+    };
+    init_or_unlock(dave, alice.app.state()).await.unwrap();
+    drop(shut);
+    sending.await.unwrap().unwrap();
+    assert!(alice.sent().await.is_empty(), "dave has sent nothing");
+
+    *state.active.write().await = session;
+    let kept = alice.sent().await;
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].group.as_ref().unwrap().not_sent_to.is_empty());
 }
 
 /// The text stays in the composer, so it must not be in the log as well.

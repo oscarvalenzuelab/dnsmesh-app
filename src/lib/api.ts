@@ -453,7 +453,7 @@ export interface GroupFailure {
 }
 
 export interface GroupSendResult {
-  /** The message as saved now. `null` when it was deleted meanwhile. */
+  /** The message as it stands now. `null` when it was deleted meanwhile. */
   row: SentRowDto | null;
   /** Why the first person who did not get a copy did not. */
   reason: string | null;

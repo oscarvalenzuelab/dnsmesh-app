@@ -16,7 +16,7 @@ const { intros } = await server.ssrLoadModule("/src/lib/stores/intros.ts");
 const { sent, hydrateSent, showSent, clearSent } = await server.ssrLoadModule(
   "/src/lib/stores/sent.ts",
 );
-const { pollInbox, clearInbox } = await server.ssrLoadModule("/src/lib/stores/inbox.ts");
+const { inbox, pollInbox, clearInbox } = await server.ssrLoadModule("/src/lib/stores/inbox.ts");
 const {
   changeGroup,
   clearGroups,
@@ -96,9 +96,38 @@ test("a change is shown at once and then sent as the same identity", async () =>
   assert.equal(get(groupFailures)[0].address, "kim@c.zone");
 });
 
+test("a change that ends after a switch does nothing to the next identity", async () => {
+  const slow = Promise.withResolvers();
+  api.groupCreate = () => slow.promise;
+  api.groupChange = () => slow.promise;
+  const calls = [];
+  api.groupsList = async (who) => (calls.push(who), []);
+  api.groupsSync = async (who) => (calls.push(who), []);
+  const made = createGroup("x", []);
+  const left = changeGroup("a", { kind: "leave" });
+  clearGroups();
+  activeIdentity.set({ username: "bob" });
+  slow.resolve(group("alices"));
+  assert.equal(await made, null);
+  assert.equal(await left, false);
+  await settle();
+  assert.deepEqual(calls, []);
+});
+
+test("a change counts as made when only showing it fails", async () => {
+  let syncs = 0;
+  api.groupsSync = async () => (syncs++, []);
+  api.groupsList = async () => { throw new Error("broken"); };
+  api.groupCreate = async () => group("a");
+  assert.equal(await createGroup("x", []), "a");
+  assert.equal(syncs, 1);
+});
+
 test("a refused change is reported and nothing is sent", async () => {
   let syncs = 0;
   api.groupsSync = async () => (syncs++, []);
+  api.groupChange = async () => { throw { kind: "group", message: "no" }; };
+  await assert.rejects(changeGroup("a", { kind: "leave" }), { message: "no" });
   api.groupCreate = async () => { throw { kind: "group", message: "no" }; };
   await assert.rejects(createGroup("x", []), { message: "no" });
   assert.equal(syncs, 0);
@@ -112,13 +141,15 @@ test("invites count as requests", () => {
 });
 
 test("a mail check brings new groups, and still brings mail when that fails", async () => {
-  api.receiveMessages = async () => ({ messages: [{ msg_id_hex: "m" }], save_error: null });
+  let n = 0;
+  api.receiveMessages = async () => ({ messages: [{ msg_id_hex: `m${++n}` }], save_error: null });
   api.groupsList = async () => [group("fresh")];
-  assert.equal(await pollInbox(), 1);
+  await pollInbox();
+  await settle();
   assert.equal(get(groups)[0].group_id_hex, "fresh");
-  clearInbox();
   api.groupsList = async () => { throw new Error("broken"); };
-  assert.equal(await pollInbox(), 1);
+  await pollInbox();
+  assert.deepEqual(get(inbox).map((r) => r.msg_id_hex), ["m2", "m1"]);
 });
 
 test("a message sent again replaces its older version, for its identity only", async () => {

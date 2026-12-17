@@ -11,8 +11,8 @@
     error = "";
     busy = true;
     try {
-      await changeGroup(group.group_id_hex, { kind });
-      if (kind === "join") onjoined();
+      const done = await changeGroup(group.group_id_hex, { kind });
+      if (done && kind === "join") onjoined();
     } catch (err) {
       error = errorText(err);
     } finally {

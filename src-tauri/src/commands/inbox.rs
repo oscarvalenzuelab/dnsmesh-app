@@ -532,6 +532,15 @@ mod tests {
         }
     }
 
+    /// A row that does not load is dropped with the next rewrite.
+    #[test]
+    fn rows_from_before_groups_still_load() {
+        let old = r#"{"sender_signing_pk_hex":"ab","msg_id_hex":"00","timestamp":1,"plaintext_utf8":"hi","plaintext_bytes":[104,105]}"#;
+        let row: PersistedInboxMessage = serde_json::from_str(old).unwrap();
+        assert_eq!(row.group, None);
+        assert_eq!(row.plaintext_utf8, "hi");
+    }
+
     fn append_direct(state: &AppState, username: &str, batch: Vec<PersistedInboxMessage>) -> usize {
         let dir = state.identity_dir(username);
         std::fs::create_dir_all(&dir).unwrap();

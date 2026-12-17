@@ -4,8 +4,10 @@
 //! say. Changing a group only touches this device; [`groups_sync`] tells
 //! the others.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -140,6 +142,34 @@ impl Session {
             "publish_unconfigured",
             "groups need a configured publish (TSIG) destination — open Settings to add one",
         ))
+    }
+}
+
+/// Group messages being sent right now.
+static ON_THEIR_WAY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Keeps a message from being sent twice at once. The second one would
+/// overwrite what the first noted about who got it.
+struct OnItsWay(String);
+
+impl OnItsWay {
+    fn start(msg_id_hex: &str) -> CommandResult<Self> {
+        let mut guard = ON_THEIR_WAY.lock();
+        if guard.get_or_insert_default().insert(msg_id_hex.to_string()) {
+            return Ok(Self(msg_id_hex.to_string()));
+        }
+        Err(CommandError::new(
+            "validation",
+            "that message is still being sent",
+        ))
+    }
+}
+
+impl Drop for OnItsWay {
+    fn drop(&mut self) {
+        if let Some(ids) = ON_THEIR_WAY.lock().as_mut() {
+            ids.remove(&self.0);
+        }
     }
 }
 
@@ -282,8 +312,7 @@ pub struct GroupRetryArgs {
 /// What [`group_send`] and [`group_retry`] did.
 #[derive(Debug, Clone, Serialize)]
 pub struct GroupSendResult {
-    /// The message as it is in the sent log now. `None` when the user deleted
-    /// it meanwhile.
+    /// The message as it stands now. `None` when the user deleted it meanwhile.
     pub row: Option<SentRow>,
     /// Why the first person who did not get a copy did not.
     pub reason: Option<String>,
@@ -330,12 +359,16 @@ pub async fn group_send(
             not_sent_to: to,
         }),
     };
-    insert_row(&state, &session.username, &session.client, row.clone()).await?;
     let msg_id_hex = row.msg_id_hex.clone();
+    let _turn = OnItsWay::start(&msg_id_hex)?;
+    insert_row(&state, &session.username, &session.client, row.clone()).await?;
     let sent = deliver(&state, &session, &id, row, args.ttl_seconds).await;
     if sent.is_err() {
         // The SDK refused it before anything left.
-        remove_row(&state, &session.username, &session.client, &msg_id_hex).await?;
+        let removed = remove_row(&state, &session.username, &session.client, &msg_id_hex).await;
+        if let Err(e) = removed {
+            tracing::error!(error = %e.message, "could not take back a refused group message");
+        }
     }
     sent
 }
@@ -348,6 +381,7 @@ pub async fn group_retry(
 ) -> CommandResult<GroupSendResult> {
     let session = Session::of(&state, &args.identity).await?;
     session.must_publish()?;
+    let _turn = OnItsWay::start(&args.msg_id_hex)?;
     let row = find_row(&state, &session.username, &session.client, &args.msg_id_hex)
         .await?
         .ok_or_else(|| CommandError::new("validation", "that message is gone"))?;

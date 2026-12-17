@@ -86,9 +86,10 @@ async function pullMessages(start: number, username: string): Promise<number> {
   inboxError.set(null);
   try {
     const { messages: fresh, save_error } = await api.receiveMessages();
-    // A check can bring new groups and member lists.
+    // A check can bring new groups and member lists. The mail does not wait
+    // for that.
     if (isCurrent(start, username)) {
-      await refreshGroups().catch((err) =>
+      void refreshGroups().catch((err) =>
         console.warn("group refresh failed", err),
       );
     }
