@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
   import { errorText } from "$lib/api";
   import ContactChecklist from "$lib/components/ContactChecklist.svelte";
   import Modal from "$lib/components/Modal.svelte";
@@ -15,17 +14,12 @@
   let busy = $state(false);
   let error = $state("");
 
-  // Closing the dialog does not stop the group from being made, but it must
-  // not pull the user out of the chat they went to.
-  let closed = false;
-  onDestroy(() => (closed = true));
-
   async function create() {
     error = "";
     busy = true;
     try {
       const id = await createGroup(name.trim(), selected);
-      if (id && !closed) oncreated(id);
+      if (id) oncreated(id);
     } catch (err) {
       error = errorText(err);
     } finally {
@@ -34,7 +28,8 @@
   }
 </script>
 
-<Modal title="New group" {onclose}>
+<!-- Stays open while the group is being made, to say if that fails. -->
+<Modal title="New group" onclose={() => { if (!busy) onclose(); }}>
   <form onsubmit={(e) => { e.preventDefault(); void create(); }}>
     <label>
       <span>Name</span>

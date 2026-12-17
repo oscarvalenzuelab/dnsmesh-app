@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { get } from "svelte/store";
   import { activeIdentity } from "$lib/stores/identity";
@@ -33,6 +33,14 @@
   onMount(async () => {
     await refresh();
   });
+
+  let left = false;
+  onDestroy(() => (left = true));
+
+  function openGroup(groupId: string) {
+    // The user may have gone to another page before the join was saved.
+    if (!left) void goto(`/?contact=${encodeURIComponent(groupKey(groupId))}`);
+  }
 
   async function refresh() {
     listError = "";
@@ -223,8 +231,7 @@
         <li class="intro-row">
           <GroupInvite
             {group}
-            onjoined={() =>
-              goto(`/?contact=${encodeURIComponent(groupKey(group.group_id_hex))}`)}
+            onjoined={() => openGroup(group.group_id_hex)}
           />
         </li>
       {/each}
