@@ -33,7 +33,7 @@
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::commands::inbox::PersistedInboxMessage;
+use crate::commands::inbox::{PersistedGroup, PersistedInboxMessage};
 use crate::error::{CommandError, CommandResult};
 use crate::state::AppState;
 
@@ -232,5 +232,6 @@ pub(crate) fn persisted_from(m: &dnsmesh_client::InboxMessage) -> PersistedInbox
         plaintext_utf8: String::from_utf8_lossy(&m.plaintext).into_owned(),
         plaintext_bytes: m.plaintext.clone(),
         sender_label: m.sender_label.clone(),
+        group: m.group.as_ref().map(PersistedGroup::from),
     }
 }

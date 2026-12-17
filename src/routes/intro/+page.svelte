@@ -1,10 +1,14 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
+  import { goto } from "$app/navigation";
   import { get } from "svelte/store";
   import { activeIdentity } from "$lib/stores/identity";
   import { hydrateInbox } from "$lib/stores/inbox";
   import { refreshContacts } from "$lib/stores/contacts";
   import { intros, refreshIntros } from "$lib/stores/intros";
+  import { groupInvites, refreshGroups } from "$lib/stores/groups";
+  import { groupKey } from "$lib/stores/conversations";
+  import GroupInvite from "$lib/components/GroupInvite.svelte";
   import { api, isCommandError, type IntroView } from "$lib/api";
 
   let loading = $state<boolean>(false);
@@ -30,6 +34,14 @@
     await refresh();
   });
 
+  let left = false;
+  onDestroy(() => (left = true));
+
+  function openGroup(groupId: string) {
+    // The user may have gone to another page before the join was saved.
+    if (!left) void goto(`/?contact=${encodeURIComponent(groupKey(groupId))}`);
+  }
+
   async function refresh() {
     listError = "";
     if (!$activeIdentity) {
@@ -38,7 +50,7 @@
     }
     loading = true;
     try {
-      await refreshIntros();
+      await Promise.all([refreshIntros(), refreshGroups()]);
     } catch (err) {
       listError = isCommandError(err) ? err.message : String(err);
     } finally {
@@ -198,7 +210,7 @@
       Each row decrypted cleanly — the sender's
       Ed25519 signing key authenticated them — but you haven't told
       this device to trust them, so the message is held here until you
-      decide.
+      decide. Groups made by people you don't know wait here too.
     </p>
     <button type="button" class="refresh" onclick={refresh} disabled={loading}>
       {loading ? "Loading…" : "Refresh"}
@@ -211,10 +223,18 @@
 
   {#if !$activeIdentity}
     <p class="empty">Unlock an identity to see pending intros.</p>
-  {:else if $intros.length === 0 && !loading}
+  {:else if $intros.length === 0 && $groupInvites.length === 0 && !loading}
     <p class="empty">No pending intros.</p>
   {:else}
     <ul class="intro-list">
+      {#each $groupInvites as group (group.group_id_hex)}
+        <li class="intro-row">
+          <GroupInvite
+            {group}
+            onjoined={() => openGroup(group.group_id_hex)}
+          />
+        </li>
+      {/each}
       {#each $intros as intro (intro.intro_id)}
         <li class="intro-row">
           <header class="row-head">

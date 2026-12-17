@@ -20,10 +20,16 @@ after(() => server.close());
 const { contacts } = await server.ssrLoadModule("/src/lib/stores/contacts.ts");
 const { inbox } = await server.ssrLoadModule("/src/lib/stores/inbox.ts");
 const { sent } = await server.ssrLoadModule("/src/lib/stores/sent.ts");
-const { conversations, indexContacts } = await server.ssrLoadModule(
+const { groups } = await server.ssrLoadModule("/src/lib/stores/groups.ts");
+const { conversations, groupKey, indexContacts } = await server.ssrLoadModule(
   "/src/lib/stores/conversations.ts",
 );
-const { getMessageLifetime, setMessageLifetime } = await server.ssrLoadModule(
+const {
+  getGroupMessageLifetime,
+  getMessageLifetime,
+  setGroupMessageLifetime,
+  setMessageLifetime,
+} = await server.ssrLoadModule(
   "/src/lib/messageLifetime.ts",
 );
 
@@ -52,6 +58,7 @@ beforeEach(() => {
   contacts.set([anaA, anaB, bob]);
   inbox.set([]);
   sent.set([]);
+  groups.set([]);
 });
 
 test("two contacts with one username have separate chats", () => {
@@ -108,4 +115,72 @@ test("message lifetime is one hour unless a listed choice was saved", () => {
   assert.equal(getMessageLifetime("bob"), 3600);
   setMessageLifetime("alice", 5);
   assert.equal(getMessageLifetime("alice"), 3600);
+});
+
+const group = (id, state, added_at = 5) => ({
+  group_id_hex: id,
+  name: `Group ${id}`,
+  state,
+  owned: false,
+  owner: "ana@a.zone",
+  members: [{ address: "me@a.zone", is_me: true, added_at, has_left: false }],
+});
+const toGroup = (group_id_hex, not_sent_to = []) => ({
+  ...outgoing("", "mine"),
+  group: { group_id_hex, not_sent_to },
+});
+const fromGroup = (group_id_hex, sender, key) => ({
+  msg_id_hex: String(nextId++),
+  sender_signing_pk_hex: key,
+  sender_label: sender,
+  timestamp: nextId,
+  plaintext_utf8: `from ${sender}`,
+  read: false,
+  group: { group_id_hex, message_id_hex: "m", sender, key_conflict: false },
+});
+
+test("a group message goes to the group, also from a contact", () => {
+  groups.set([group("g1", "joined")]);
+  inbox.set([
+    fromGroup("g1", "ana@a.zone", "aa"),
+    fromGroup("g1", "kim@c.zone", "ee"),
+    { msg_id_hex: "p", sender_signing_pk_hex: "aa", timestamp: 1, plaintext_utf8: "private", read: true, group: null },
+  ]);
+  sent.set([toGroup("g1", ["kim@c.zone"])]);
+  assert.deepEqual(chats(), {
+    [groupKey("g1")]: ["from ana@a.zone", "from kim@c.zone", "mine"],
+    "ana@a.zone": ["private"],
+  });
+  const chat = get(conversations)[0];
+  assert.equal(chat.label, "Group g1");
+  assert.equal(chat.unread, 2);
+  assert.deepEqual(
+    chat.messages.map((m) => m.sender),
+    ["ana@a.zone", "kim@c.zone", undefined],
+  );
+  assert.deepEqual(chat.messages[2].not_sent_to, ["kim@c.zone"]);
+});
+
+test("a group shows when the user is in it, or when it has messages", () => {
+  groups.set([
+    group("in", "joined", 70),
+    group("asked", "invited"),
+    group("over", "closed"),
+    group("gone", "left"),
+  ]);
+  assert.deepEqual(get(conversations).map((c) => c.key), [groupKey("in")]);
+  assert.equal(get(conversations)[0].lastTimestamp, 70);
+
+  sent.set([toGroup("over"), toGroup("unknown")]);
+  const shown = Object.fromEntries(get(conversations).map((c) => [c.groupId, c.group?.state]));
+  assert.deepEqual(shown, { in: "joined", over: "closed", unknown: undefined });
+});
+
+test("group messages wait a day unless the user changed it", () => {
+  assert.equal(getGroupMessageLifetime("zoe"), 85_800);
+  setGroupMessageLifetime("zoe", 3600);
+  setMessageLifetime("zoe", 21_600);
+  assert.equal(getGroupMessageLifetime("zoe"), 3600);
+  assert.equal(getMessageLifetime("zoe"), 21_600);
+  assert.equal(getGroupMessageLifetime("max"), 85_800);
 });

@@ -345,6 +345,7 @@ async fn inbox_history_is_encrypted_on_disk() {
                 plaintext_utf8: BODY.to_string(),
                 plaintext_bytes: BODY.as_bytes().to_vec(),
                 sender_label: Some(LABEL.to_string()),
+                group: None,
             }],
         },
         app.state(),
@@ -404,6 +405,7 @@ async fn deleting_a_message_leaves_the_others_sealed() {
         plaintext_utf8: body.to_string(),
         plaintext_bytes: body.as_bytes().to_vec(),
         sender_label: None,
+        group: None,
     };
 
     inbox_append(

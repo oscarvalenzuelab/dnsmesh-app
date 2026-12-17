@@ -1,8 +1,11 @@
 <script lang="ts">
   import {
+    DEFAULT_GROUP_MESSAGE_LIFETIME,
     DEFAULT_MESSAGE_LIFETIME,
     MESSAGE_LIFETIMES,
+    getGroupMessageLifetime,
     getMessageLifetime,
+    setGroupMessageLifetime,
     setMessageLifetime,
   } from "$lib/messageLifetime";
   import {
@@ -63,6 +66,14 @@
     setMessageLifetime($activeIdentity.username, messageLifetime);
   }
 
+  let groupLifetime = $state<number>(DEFAULT_GROUP_MESSAGE_LIFETIME);
+
+  function onGroupLifetimeChange(value: string) {
+    if (!$activeIdentity) return;
+    groupLifetime = Number(value);
+    setGroupMessageLifetime($activeIdentity.username, groupLifetime);
+  }
+
   // `$effect` covers both initial mount and subsequent identity
   // switches; the explicit `onMount(loadConfig)` was a duplicate that
   // doubled the resolver/config calls on first paint.
@@ -72,6 +83,7 @@
     if ($activeIdentity) {
       sentTtl = getSentTtl($activeIdentity.username);
       messageLifetime = getMessageLifetime($activeIdentity.username);
+      groupLifetime = getGroupMessageLifetime($activeIdentity.username);
     }
   });
 
@@ -403,7 +415,8 @@
     <h2>Sent-message retention</h2>
     <p class="muted small">
       Sent messages are kept locally so chat threads show both sides. Older
-      sends are auto-deleted after this period (24h max).
+      sends are auto-deleted after this period (24h max). Messages you sent
+      to a group stay until you clear that chat.
     </p>
     <label>
       <span>Auto-delete sent messages after</span>
@@ -433,6 +446,18 @@
           onMessageLifetimeChange(
             (e.currentTarget as HTMLSelectElement).value,
           )}
+      >
+        {#each MESSAGE_LIFETIMES as l (l.seconds)}
+          <option value={String(l.seconds)}>{l.label}</option>
+        {/each}
+      </select>
+    </label>
+    <label>
+      <span>Keep group messages available for</span>
+      <select
+        value={String(groupLifetime)}
+        onchange={(e) =>
+          onGroupLifetimeChange((e.currentTarget as HTMLSelectElement).value)}
       >
         {#each MESSAGE_LIFETIMES as l (l.seconds)}
           <option value={String(l.seconds)}>{l.label}</option>

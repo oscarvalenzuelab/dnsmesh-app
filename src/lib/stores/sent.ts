@@ -13,13 +13,14 @@
 // migration for something the user can simply re-pick.
 
 import { writable, get } from "svelte/store";
-import { api } from "$lib/api";
+import { api, type SentGroup } from "$lib/api";
 
 export interface SentRow {
   msg_id_hex: string;
   recipient: string; // `user@host`; only the username on older rows
   timestamp: number; // unix seconds
   plaintext_utf8: string;
+  group?: SentGroup | null; // set when written to a group
 }
 
 // Numbers are hours. Max retention is capped at 24h by product policy —
@@ -135,6 +136,14 @@ export async function appendSent(
     // message doesn't vanish from the thread the user is looking at.
     sent.set([...get(sent), row]);
   }
+}
+
+// Show a message the backend has already saved, in place of an older version
+// of it.
+export function showSent(identity: string, row: SentRow): void {
+  if (activeKey !== identity) return;
+  const others = get(sent).filter((r) => r.msg_id_hex !== row.msg_id_hex);
+  sent.set([...others, row]);
 }
 
 // Drop the given sent messages. Used by "Clear chat" so one conversation

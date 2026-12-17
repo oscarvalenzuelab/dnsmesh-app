@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use dnsmesh_client::DmpClient;
 use dnsmesh_core::crypto::STORAGE_KEY_LEN;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -41,6 +42,17 @@ pub struct SentRow {
     /// Unix seconds.
     pub timestamp: u64,
     pub plaintext_utf8: String,
+    /// Set when this was written to a group. `recipient` is empty then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<SentGroup>,
+}
+
+/// Which group a sent message went to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentGroup {
+    pub group_id_hex: String,
+    /// Addresses whose copy did not go out.
+    pub not_sent_to: Vec<String>,
 }
 
 /// Per-identity I/O locks, keyed by sanitised username.
@@ -127,19 +139,107 @@ fn write_rows(path: &std::path::Path, key: &[u8], rows: &[SentRow]) -> Result<()
     Ok(())
 }
 
-/// Drop rows older than `ttl_hours`. `None` disables the sweep.
+/// Drop rows older than `ttl_hours`. `None` disables the sweep. Messages to
+/// groups stay, like the ones received there, so the thread keeps both sides.
 fn sweep(rows: Vec<SentRow>, ttl_hours: Option<u32>, now: u64) -> Vec<SentRow> {
     let Some(ttl) = ttl_hours else {
         return rows;
     };
     let cutoff = now.saturating_sub(u64::from(ttl) * 3600);
-    rows.into_iter().filter(|r| r.timestamp >= cutoff).collect()
+    rows.into_iter()
+        .filter(|r| r.group.is_some() || r.timestamp >= cutoff)
+        .collect()
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// Read `username`'s log, change it, and write it back when `change` returns
+/// `Some`.
+///
+/// For commands that run on after the user may have locked or switched, so
+/// the identity and its client come from the caller.
+async fn edit_rows<T>(
+    state: &AppState,
+    username: &str,
+    client: &DmpClient,
+    change: impl FnOnce(&mut Vec<SentRow>) -> Option<T>,
+) -> CommandResult<Option<T>> {
+    let key = client.storage_key();
+    let lock = lock_for(username).await;
+    let _g = lock.lock();
+    let path = sent_path(state, username);
+    let mut rows = load_rows(&path, key.as_ref())?;
+    let out = change(&mut rows);
+    if out.is_some() {
+        write_rows(&path, key.as_ref(), &rows)?;
+    }
+    Ok(out)
+}
+
+/// Add one row to `username`'s log.
+pub(crate) async fn insert_row(
+    state: &AppState,
+    username: &str,
+    client: &DmpClient,
+    row: SentRow,
+) -> CommandResult<()> {
+    edit_rows(state, username, client, |rows| {
+        rows.push(row);
+        Some(())
+    })
+    .await?;
+    Ok(())
+}
+
+/// Take one row out of `username`'s log.
+pub(crate) async fn remove_row(
+    state: &AppState,
+    username: &str,
+    client: &DmpClient,
+    msg_id_hex: &str,
+) -> CommandResult<()> {
+    edit_rows(state, username, client, |rows| {
+        rows.retain(|r| r.msg_id_hex != msg_id_hex);
+        Some(())
+    })
+    .await?;
+    Ok(())
+}
+
+/// One row of `username`'s log.
+pub(crate) async fn find_row(
+    state: &AppState,
+    username: &str,
+    client: &DmpClient,
+    msg_id_hex: &str,
+) -> CommandResult<Option<SentRow>> {
+    let key = client.storage_key();
+    let lock = lock_for(username).await;
+    let _g = lock.lock();
+    let rows = load_rows(&sent_path(state, username), key.as_ref())?;
+    Ok(rows.into_iter().find(|r| r.msg_id_hex == msg_id_hex))
+}
+
+/// Note who still has no copy of a group message. Returns `false` when the
+/// user deleted the message meanwhile.
+pub(crate) async fn set_not_sent_to(
+    state: &AppState,
+    username: &str,
+    client: &DmpClient,
+    msg_id_hex: &str,
+    addresses: Vec<String>,
+) -> CommandResult<bool> {
+    let found = edit_rows(state, username, client, |rows| {
+        let row = rows.iter_mut().find(|r| r.msg_id_hex == msg_id_hex)?;
+        row.group.as_mut()?.not_sent_to = addresses;
+        Some(())
+    })
+    .await?;
+    Ok(found.is_some())
 }
 
 /// Args for [`sent_load`].
@@ -247,6 +347,7 @@ mod tests {
             recipient: recipient.to_string(),
             timestamp: ts,
             plaintext_utf8: format!("message {id}"),
+            group: None,
         }
     }
 
@@ -321,6 +422,13 @@ mod tests {
         let kept = sweep(rows.clone(), Some(24), now);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].msg_id_hex, row(1, "bob", 0).msg_id_hex);
+        // Group messages have no time limit.
+        let mut to_group = row(3, "", 1);
+        to_group.group = Some(SentGroup {
+            group_id_hex: "aa".repeat(16),
+            not_sent_to: Vec::new(),
+        });
+        assert_eq!(sweep(vec![to_group], Some(24), now).len(), 1);
         // None disables the sweep entirely.
         assert_eq!(sweep(rows, None, now).len(), 2);
     }
