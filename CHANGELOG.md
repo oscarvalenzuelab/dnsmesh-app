@@ -15,6 +15,10 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.14] - 2026-12-16 - group chats
+
+SDK pin moves to `dnsmesh-rs` `2ae344f`.
+
 ### Added
 
 - Group chats with up to 20 people. Use **+ New chat**, then **New group**.
