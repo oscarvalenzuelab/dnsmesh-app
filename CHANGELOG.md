@@ -15,6 +15,22 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.15] - 2026-12-19
+
+SDK pin moves to `dnsmesh-rs` `1aae8ac`.
+
+### Fixed
+
+- Sending works on networks that block DNS over UDP. When a send gets no
+  answer over UDP, the app tries once more over TCP.
+- A send that got no answer is no longer reported as refused by the server.
+- The warning that received messages could not be saved now stays up until
+  you lock the app, instead of going away at the next inbox check.
+
+### Security
+
+- `cookie` updated to 0.18.3 (GHSA-8wcq-xq25-7fhm).
+
 ## [0.1.0-alpha.14] - 2026-12-16 - group chats
 
 SDK pin moves to `dnsmesh-rs` `2ae344f`.
