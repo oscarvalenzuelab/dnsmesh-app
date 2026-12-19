@@ -12,7 +12,7 @@ const server = await createServer({
 after(() => server.close());
 const { api } = await server.ssrLoadModule("/src/lib/api.ts");
 const { activeIdentity } = await server.ssrLoadModule("/src/lib/stores/identity.ts");
-const { inbox, inboxError, clearInbox, deleteMessages, hydrateInbox, pollInbox, markRead } =
+const { inbox, inboxError, inboxSaveError, clearInbox, deleteMessages, hydrateInbox, pollInbox, markRead } =
   await server.ssrLoadModule("/src/lib/stores/inbox.ts");
 
 const pulled = (...ids) => ({
@@ -97,7 +97,20 @@ test("messages that could not be saved are shown with a warning", async () => {
   api.receiveMessages = async () => ({ ...pulled("a"), save_error: "disk full" });
   assert.equal(await pollInbox(), 1);
   assert.deepEqual(get(inbox).map((r) => r.msg_id_hex), ["a"]);
-  assert.equal(get(inboxError), "disk full");
+  assert.equal(get(inboxSaveError), "disk full");
+});
+
+test("the could-not-save warning stays through later checks until a lock", async () => {
+  api.receiveMessages = async () => ({ ...pulled("a"), save_error: "disk full" });
+  await pollInbox();
+  api.receiveMessages = async () => pulled();
+  await pollInbox();
+  api.receiveMessages = async () => pulled("b");
+  await pollInbox();
+  await hydrateInbox();
+  assert.equal(get(inboxSaveError), "disk full");
+  clearInbox();
+  assert.equal(get(inboxSaveError), null);
 });
 
 test("100 read receipts produce one store update and one persistence call", async () => {
