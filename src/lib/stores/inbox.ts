@@ -9,6 +9,10 @@ import { refreshGroups } from "$lib/stores/groups";
 
 export const inbox = writable<InboxRow[]>([]);
 export const inboxError = writable<string | null>(null);
+// Received messages that could not be written to disk live only in memory
+// until the next lock. Kept apart from `inboxError`, which every check
+// resets, so the warning stays up as long as that is true.
+export const inboxSaveError = writable<string | null>(null);
 
 // Set to `true` when consecutive `pollInbox` failures keep happening
 // even after an automatic resolver-pool rebuild. The UI surfaces this
@@ -98,7 +102,7 @@ async function pullMessages(start: number, username: string): Promise<number> {
     // have loaded before that save, so load it again.
     if (!isCurrent(start, username)) {
       if (fresh.length) await hydrateInbox();
-      if (save_error) inboxError.set(save_error);
+      if (save_error) inboxSaveError.set(save_error);
       return 0;
     }
     if (!fresh.length) {
@@ -119,7 +123,7 @@ async function pullMessages(start: number, username: string): Promise<number> {
     }
     if (additions.length) inbox.set([...additions.reverse(), ...existing]);
     onPollSuccess();
-    if (save_error) inboxError.set(save_error);
+    if (save_error) inboxSaveError.set(save_error);
     return new Set(fresh.map((m) => m.msg_id_hex)).size;
   } catch (err) {
     if (!isCurrent(start, username)) return 0;
@@ -208,6 +212,7 @@ export function clearInbox(): void {
   deleted.clear();
   inbox.set([]);
   inboxError.set(null);
+  inboxSaveError.set(null);
   consecutiveFailures = 0;
   autoRefreshFired = false;
   inboxStaleNetwork.set(false);

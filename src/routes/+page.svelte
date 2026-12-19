@@ -6,6 +6,7 @@
   import {
     inbox,
     inboxError,
+    inboxSaveError,
     inboxStaleNetwork,
     pollInbox,
     markRead,
@@ -712,6 +713,9 @@
                 : `${$requestCount} requests from new senders — review →`}
             </span>
           </button>
+        {/if}
+        {#if $inboxSaveError}
+          <p class="error small inline-msg">{$inboxSaveError}</p>
         {/if}
         {#if $inboxError}
           <p class="error small inline-msg">{$inboxError}</p>
