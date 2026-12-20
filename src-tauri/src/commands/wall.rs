@@ -33,8 +33,11 @@ pub(crate) const WALL_REFUSED: &str = "Your node did not accept this post. You m
      wrong.";
 pub(crate) const WALL_UNREACHABLE: &str =
     "Could not reach your node's wall. Check your connection and try again.";
-pub(crate) const WALL_UNCHECKED: &str = "Could not check who wrote the posts on your node's \
-     wall. Check your connection and try again.";
+pub(crate) const WALL_UNCHECKED: &str =
+    "Could not check the posts on this wall right now. Try again in a minute.";
+pub(crate) const DELETE_REFUSED: &str =
+    "Your node did not accept this delete. Try again in a minute.";
+pub(crate) const NODE_BUSY: &str = "Your node is busy. Try again in a minute.";
 pub(crate) const POST_ALREADY_GONE: &str = "That post is already gone.";
 const NO_WALL: &str = "Your node does not have a public wall.";
 const UNCONFIGURED: &str =
@@ -87,6 +90,16 @@ pub(crate) fn wall_error(err: ClientError) -> CommandError {
     }
 }
 
+/// Error mapping for a delete: a refusal gets its own sentence.
+pub(crate) fn wall_delete_error(err: ClientError) -> CommandError {
+    match err {
+        ClientError::Net(NetError::UpdateRejected { .. }) | ClientError::PublishFailed { .. } => {
+            CommandError::new("wall_refused", DELETE_REFUSED)
+        }
+        other => wall_error(other),
+    }
+}
+
 fn unreachable() -> CommandError {
     CommandError::new("wall_unreachable", WALL_UNREACHABLE)
 }
@@ -107,7 +120,7 @@ impl WallPolicyView {
     pub fn unavailable() -> Self {
         Self {
             available: false,
-            posting: "off".into(),
+            posting: "nobody".into(),
             allowed: Some(false),
             max_chars: 0,
             daily_limit: 0,
@@ -197,8 +210,9 @@ fn accept(row: &FeedRow, post: &WallPost, me: &str) -> Option<WallPostView> {
 
 /// Parse a `GET /v1/wall` body and keep only the posts `verify` accepts and
 /// whose row agrees with the signed post, in the node's order. At most
-/// [`VERIFY_CONCURRENCY`] checks run at once. When every check failed
-/// outright, the result is an error rather than an empty wall.
+/// [`VERIFY_CONCURRENCY`] checks run at once. When nothing could be shown
+/// and every row is one that could not be checked, the result is
+/// `wall_unchecked` rather than an empty wall.
 pub(crate) async fn parse_feed<F, Fut>(
     body: &str,
     me: &str,
@@ -223,32 +237,43 @@ where
         });
     }
     let mut verified: Vec<Option<WallPost>> = vec![None; rows.len()];
-    let mut failed = 0usize;
+    // Rows that may be fine but could not be shown to be: the check failed,
+    // or it found no identity for a post whose signature is good. A resolver
+    // pool that cannot reach anyone answers "nothing there", so an outage
+    // looks exactly like this.
+    let mut unchecked = 0usize;
     while let Some(joined) = checks.join_next().await {
         match joined {
-            Ok((i, Ok(post))) => verified[i] = post,
+            Ok((i, Ok(Some(post)))) => verified[i] = Some(post),
+            Ok((i, Ok(None))) => {
+                if WallPost::parse_and_verify(&rows[i].wire).is_some() {
+                    unchecked += 1;
+                }
+            }
             Ok((_, Err(e))) => {
                 tracing::debug!("wall post could not be checked: {e}");
-                failed += 1;
+                unchecked += 1;
             }
             Err(e) => {
                 tracing::debug!("wall post check did not finish: {e}");
-                failed += 1;
+                unchecked += 1;
             }
         }
     }
-    if failed == rows.len() {
-        return Err(CommandError::new("wall_unreachable", WALL_UNCHECKED));
-    }
-    Ok(rows
+    let shown: Vec<WallPostView> = rows
         .iter()
         .zip(verified)
         .filter_map(|(row, post)| accept(row, post.as_ref()?, me))
-        .collect())
+        .collect();
+    if shown.is_empty() && unchecked == rows.len() {
+        return Err(CommandError::new("wall_unchecked", WALL_UNCHECKED));
+    }
+    Ok(shown)
 }
 
 /// The wire of this identity's post `id` in a feed, or the "already gone"
-/// error when it is not there.
+/// error when it is not there. The wire itself must be that post: a row
+/// labelled `id` that carries some other post's wire is not used.
 pub(crate) fn find_own_wire(feed: &[FeedRow], me: &str, id: &str) -> CommandResult<String> {
     feed.iter()
         .find(|r| {
@@ -258,9 +283,59 @@ pub(crate) fn find_own_wire(feed: &[FeedRow], me: &str, id: &str) -> CommandResu
                     .map(|(u, z)| format!("{u}@{}", normalize_zone(z)))
                     .as_deref()
                     == Some(me)
+                && WallPost::parse_and_verify(&r.wire).is_some_and(|p| {
+                    p.post_id_hex().eq_ignore_ascii_case(id)
+                        && format!("{}@{}", p.username, normalize_zone(&p.zone)) == me
+                })
         })
         .map(|r| r.wire.clone())
         .ok_or_else(|| CommandError::new("wall_invalid", POST_ALREADY_GONE))
+}
+
+fn http() -> CommandResult<reqwest::Client> {
+    reqwest::ClientBuilder::new()
+        .timeout(WALL_HTTP_TIMEOUT)
+        // A redirect could take the request, and the username in it, to a
+        // host the user never chose.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| CommandError::new("net", format!("building HTTP client failed: {e}")))
+}
+
+/// Body of `GET <base_url><path>?<query>`. `None` on 404 (a node without
+/// walls); 429 is "busy"; anything else that is not a success, or no
+/// answer at all, is "unreachable".
+pub(crate) async fn get(
+    base_url: &str,
+    path: &str,
+    query: &[(&str, &str)],
+) -> CommandResult<Option<String>> {
+    let resp = http()?
+        .get(format!("{base_url}{path}"))
+        .query(query)
+        .send()
+        .await
+        .map_err(|_| unreachable())?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(CommandError::new("wall_refused", NODE_BUSY));
+    }
+    if !status.is_success() {
+        return Err(unreachable());
+    }
+    resp.text().await.map(Some).map_err(|_| unreachable())
+}
+
+/// The node's wall policy for `username`; `available: false` on a node
+/// without walls.
+pub(crate) async fn fetch_policy(base_url: &str, username: &str) -> CommandResult<WallPolicyView> {
+    match get(base_url, "/v1/wall/policy", &[("user", username)]).await? {
+        Some(body) => parse_policy(&body),
+        None => Ok(WallPolicyView::unavailable()),
+    }
 }
 
 /// What a wall command needs from the unlocked identity, copied out so the
@@ -303,42 +378,12 @@ impl WallSession {
         })
     }
 
-    fn http() -> CommandResult<reqwest::Client> {
-        reqwest::ClientBuilder::new()
-            .timeout(WALL_HTTP_TIMEOUT)
-            .build()
-            .map_err(|e| CommandError::new("net", format!("building HTTP client failed: {e}")))
-    }
-
-    /// Body of a GET, `None` on 404 (a node without walls).
-    async fn get(&self, path: &str, query: &[(&str, &str)]) -> CommandResult<Option<String>> {
-        let resp = Self::http()?
-            .get(format!("{}{path}", self.base_url))
-            .query(query)
-            .send()
-            .await
-            .map_err(|_| unreachable())?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !resp.status().is_success() {
-            return Err(unreachable());
-        }
-        resp.text().await.map(Some).map_err(|_| unreachable())
-    }
-
     async fn policy(&self) -> CommandResult<WallPolicyView> {
-        match self
-            .get("/v1/wall/policy", &[("user", &self.username)])
-            .await?
-        {
-            Some(body) => parse_policy(&body),
-            None => Ok(WallPolicyView::unavailable()),
-        }
+        fetch_policy(&self.base_url, &self.username).await
     }
 
     async fn feed_body(&self) -> CommandResult<Option<String>> {
-        self.get("/v1/wall", &[]).await
+        get(&self.base_url, "/v1/wall", &[]).await
     }
 }
 
@@ -383,9 +428,8 @@ pub async fn wall_post(
     if !policy.available {
         return Err(CommandError::new("wall_unavailable", NO_WALL));
     }
-    if policy.allowed == Some(false) || policy.remaining == Some(0) {
-        return Err(CommandError::new("wall_refused", WALL_REFUSED));
-    }
+    // Limits and who may post are the node's to enforce; it refuses the
+    // UPDATE itself, and that refusal is reported as `wall_refused`.
     let max_chars = usize::try_from(policy.max_chars).unwrap_or(usize::MAX);
     let (post, _wire) = session
         .client
@@ -420,7 +464,7 @@ pub async fn wall_delete(
         .client
         .delete_wall_post(&wire)
         .await
-        .map_err(wall_error)
+        .map_err(wall_delete_error)
 }
 
 #[cfg(test)]
@@ -490,8 +534,11 @@ mod tests {
             assert!(!err.message.is_empty());
             messages.push(err.message);
         }
-        messages.dedup();
-        assert_eq!(messages.len(), 3, "one sentence per problem");
+        for (i, a) in messages.iter().enumerate() {
+            for b in &messages[i + 1..] {
+                assert_ne!(a, b, "one sentence per problem");
+            }
+        }
         let err = wall_error(ClientError::WallUsernameNotAllowed {
             username: "Alice".into(),
         });
@@ -598,29 +645,98 @@ mod tests {
         assert_eq!(views[0].ts, p.ts);
     }
 
+    fn feed_of(rows: &[serde_json::Value]) -> String {
+        serde_json::json!({ "zone": "mesh.example", "posts": rows }).to_string()
+    }
+
     #[tokio::test]
-    async fn feed_is_an_error_when_no_post_could_be_checked() {
+    async fn feed_is_unchecked_when_no_identity_could_be_found() {
+        // What a resolver outage looks like: every lookup answers "nothing".
         let c = DmpCrypto::from_private_bytes(&[5; 32]).unwrap();
-        let (p, wire) = post(&c, 1, "alice", "mesh.example", "x");
-        let body = serde_json::json!({
-            "zone": "mesh.example",
-            "posts": [row(&p, "alice@mesh.example", "mesh.example", &wire)],
+        let (a, a_wire) = post(&c, 1, "alice", "mesh.example", "x");
+        let (b, b_wire) = post(&c, 2, "alice", "mesh.example", "y");
+        let body = feed_of(&[
+            row(&a, "alice@mesh.example", "mesh.example", &a_wire),
+            row(&b, "alice@mesh.example", "mesh.example", &b_wire),
+        ]);
+        let err = parse_feed(
+            &body,
+            "me@mesh.example",
+            |_wire: String| async move { Ok(None) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, "wall_unchecked");
+        assert_eq!(err.message, WALL_UNCHECKED);
+        // some checks failed and the rest found nothing: the same
+        let first = a_wire.clone();
+        let err = parse_feed(&body, "me@mesh.example", move |wire: String| {
+            let failed = wire == first;
+            async move {
+                if failed {
+                    Err(ClientError::Net(NetError::NoUsableAnswer))
+                } else {
+                    Ok(None)
+                }
+            }
         })
-        .to_string();
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, "wall_unchecked");
+        // every check failed outright: the same
         let err = parse_feed(&body, "me@mesh.example", |_wire: String| async move {
             Err(ClientError::Net(NetError::NoUsableAnswer))
         })
         .await
         .unwrap_err();
-        assert_eq!(err.kind, "wall_unreachable");
-        // an empty feed is not that error
-        let empty = r#"{"zone":"mesh.example","posts":[]}"#;
-        let views = parse_feed(empty, "me@mesh.example", |_wire: String| async move {
+        assert_eq!(err.kind, "wall_unchecked");
+    }
+
+    #[tokio::test]
+    async fn feed_of_only_bad_signatures_is_empty_not_unchecked() {
+        let c = DmpCrypto::from_private_bytes(&[5; 32]).unwrap();
+        let (a, _) = post(&c, 1, "alice", "mesh.example", "x");
+        let body = feed_of(&[row(
+            &a,
+            "alice@mesh.example",
+            "mesh.example",
+            "v=dmp1;t=wall;d=AAAA",
+        )]);
+        let views = parse_feed(
+            &body,
+            "me@mesh.example",
+            |_wire: String| async move { Ok(None) },
+        )
+        .await
+        .unwrap();
+        assert!(views.is_empty());
+        // an empty feed is not unchecked either
+        let views = parse_feed(&feed_of(&[]), "me@mesh.example", |_wire: String| async {
             Err(ClientError::Net(NetError::NoUsableAnswer))
         })
         .await
         .unwrap();
         assert!(views.is_empty());
+    }
+
+    #[tokio::test]
+    async fn feed_drops_a_row_whose_id_is_not_its_wires() {
+        let c = DmpCrypto::from_private_bytes(&[5; 32]).unwrap();
+        let (a, a_wire) = post(&c, 1, "alice", "mesh.example", "x");
+        let (b, b_wire) = post(&c, 2, "alice", "mesh.example", "y");
+        let mut relabelled = row(&a, "alice@mesh.example", "mesh.example", &a_wire);
+        relabelled["id"] = "ff".repeat(16).into();
+        let body = feed_of(&[
+            relabelled,
+            row(&b, "alice@mesh.example", "mesh.example", &b_wire),
+        ]);
+        let views = parse_feed(&body, "me@mesh.example", |wire: String| async move {
+            Ok(WallPost::parse_and_verify(&wire))
+        })
+        .await
+        .unwrap();
+        let ids: Vec<String> = views.iter().map(|v| v.id.clone()).collect();
+        assert_eq!(ids, vec![b.post_id_hex()]);
     }
 
     #[tokio::test]
@@ -653,7 +769,7 @@ mod tests {
         assert_eq!(views.len(), 20);
         let peak = peak.load(Ordering::SeqCst);
         assert!(peak <= 8 && peak > 1, "peak concurrency was {peak}");
-        // newest first, as the node sent them
+        // in the order the node sent them (here, oldest first)
         let ts: Vec<u64> = views.iter().map(|v| v.ts).collect();
         let mut sorted = ts.clone();
         sorted.sort_unstable();
@@ -678,10 +794,122 @@ mod tests {
     }
 
     #[test]
-    fn a_node_without_walls_is_unavailable_not_an_error() {
-        let p = WallPolicyView::unavailable();
+    fn a_refused_delete_has_its_own_sentence() {
+        let err = wall_delete_error(ClientError::Net(NetError::UpdateRejected {
+            name: "wall.x".into(),
+            server: "192.0.2.1".into(),
+            rcode: "REFUSED".into(),
+        }));
+        assert_eq!(err.kind, "wall_refused");
+        assert_eq!(err.message, DELETE_REFUSED);
+        let err = wall_delete_error(ClientError::NotYourWallPost);
+        assert_eq!(err.kind, "wall_invalid");
+    }
+
+    #[test]
+    fn delete_refuses_a_row_carrying_another_posts_wire() {
+        let c = DmpCrypto::from_private_bytes(&[5; 32]).unwrap();
+        let (x, _) = post(&c, 1, "me", "mesh.example", "x");
+        let (_, other_wire) = post(&c, 2, "me", "mesh.example", "my other post");
+        let body = feed_of(&[row(&x, "me@mesh.example", "mesh.example", &other_wire)]);
+        let feed = parse_feed_rows(&body).unwrap();
+        let err = find_own_wire(&feed, "me@mesh.example", &x.post_id_hex()).unwrap_err();
+        assert_eq!(err.message, POST_ALREADY_GONE);
+    }
+
+    use std::io::{Read, Write};
+
+    /// A one-request-per-connection HTTP server on 127.0.0.1 answering with
+    /// `replies` in turn. The handle yields each request line.
+    fn serve(replies: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for reply in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut chunk).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let req = String::from_utf8_lossy(&buf);
+                seen.push(req.lines().next().unwrap_or_default().to_string());
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+            seen
+        });
+        (base, handle)
+    }
+
+    fn reply(status: &str, headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn http_404_is_none_and_errors_are_mapped() {
+        let (base, server) = serve(vec![
+            reply("404 Not Found", "", r#"{"error":"not found"}"#),
+            reply("500 Internal Server Error", "", "{}"),
+            reply("429 Too Many Requests", "", "{}"),
+            reply("200 OK", "", "body"),
+        ]);
+        assert_eq!(get(&base, "/v1/wall", &[]).await.unwrap(), None);
+        let err = get(&base, "/v1/wall", &[]).await.unwrap_err();
+        assert_eq!(
+            (err.kind.as_str(), err.message.as_str()),
+            ("wall_unreachable", WALL_UNREACHABLE)
+        );
+        let err = get(&base, "/v1/wall", &[]).await.unwrap_err();
+        assert_eq!(
+            (err.kind.as_str(), err.message.as_str()),
+            ("wall_refused", NODE_BUSY)
+        );
+        assert_eq!(
+            get(&base, "/v1/wall", &[]).await.unwrap().as_deref(),
+            Some("body")
+        );
+        assert_eq!(server.join().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn policy_asks_for_the_user_and_a_404_is_unavailable() {
+        let body = r#"{"posting":"open","allowed":true,"max_chars":280,
+            "daily_limit":20,"remaining":17}"#;
+        let (base, server) = serve(vec![
+            reply("200 OK", "Content-Type: application/json\r\n", body),
+            reply("404 Not Found", "", r#"{"error":"not found"}"#),
+        ]);
+        let p = fetch_policy(&base, "alice").await.unwrap();
+        assert!(p.available);
+        assert_eq!(p.remaining, Some(17));
+        let p = fetch_policy(&base, "alice").await.unwrap();
         assert!(!p.available);
-        assert_eq!(p.allowed, Some(false));
+        assert_eq!(p.posting, "nobody");
+        let seen = server.join().unwrap();
+        assert!(
+            seen[0].starts_with("GET /v1/wall/policy?user=alice "),
+            "request was {:?}",
+            seen[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_not_followed() {
+        // Not joined: the second reply is only taken if the redirect is followed.
+        let (base, _server) = serve(vec![
+            reply("302 Found", "Location: /elsewhere\r\n", ""),
+            reply("200 OK", "", "followed"),
+        ]);
+        let err = get(&base, "/v1/wall", &[]).await.unwrap_err();
+        assert_eq!(err.kind, "wall_unreachable");
     }
 
     #[test]

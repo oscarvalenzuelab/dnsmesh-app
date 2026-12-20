@@ -679,19 +679,33 @@ pub struct PublishConfigInput {
 /// An endpoint as saved: trimmed, no trailing `/`, `http(s)://` only.
 /// Blank is `None`.
 fn clean_endpoint(endpoint: Option<&str>) -> Result<Option<String>, CommandError> {
-    let Some(e) = endpoint
-        .map(|e| e.trim().trim_end_matches('/'))
-        .filter(|e| !e.is_empty())
-    else {
+    // Slashes are trimmed only after the scheme is split off, so a bare
+    // `https://` is reported as having no host.
+    let Some(e) = endpoint.map(str::trim).filter(|e| !e.is_empty()) else {
         return Ok(None);
     };
-    if !e.starts_with("http://") && !e.starts_with("https://") {
+    let Some(rest) = e
+        .strip_prefix("https://")
+        .or_else(|| e.strip_prefix("http://"))
+    else {
         return Err(CommandError::new(
             "validation",
             "publish.endpoint must start with http:// or https://",
         ));
+    };
+    if rest.trim_start_matches('/').is_empty() {
+        return Err(CommandError::new(
+            "validation",
+            "publish.endpoint must name a host",
+        ));
     }
-    Ok(Some(e.to_string()))
+    if rest.contains(['?', '#']) {
+        return Err(CommandError::new(
+            "validation",
+            "publish.endpoint must not carry a query or fragment",
+        ));
+    }
+    Ok(Some(e.trim_end_matches('/').to_string()))
 }
 
 /// A save that names no endpoint keeps the one already saved, as long as
@@ -1039,6 +1053,23 @@ mod tests {
             clean_endpoint(Some("node.example.com")).unwrap_err().kind,
             "validation"
         );
+        for bare in ["https://", "http:///"] {
+            assert_eq!(
+                clean_endpoint(Some(bare)).unwrap_err().message,
+                "publish.endpoint must name a host",
+                "{bare}"
+            );
+        }
+        for bad in [
+            "https://node.example.com/?x=1",
+            "https://node.example.com#frag",
+        ] {
+            assert_eq!(
+                clean_endpoint(Some(bad)).unwrap_err().kind,
+                "validation",
+                "{bad}"
+            );
+        }
     }
 
     #[test]
