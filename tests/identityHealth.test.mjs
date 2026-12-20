@@ -21,6 +21,7 @@ const {
   republishError,
   noteRepublish,
   refreshPublishedStatus,
+  refreshActiveIdentity,
 } = await server.ssrLoadModule("/src/lib/stores/identity.ts");
 
 const NOW = 1_800_000_000;
@@ -37,12 +38,17 @@ const health = (record, pk = prekeys(NOW + 20 * HOUR)) => ({
 const warn = (h, extra = {}) =>
   identityWarnings({ health: h, publishConfigured: true, republishError: null, now: NOW, ...extra });
 
-test("a healthy, current identity shows no warning", () => {
+test("a healthy, current identity shows no warning, and the same identity unpublished does", () => {
   assert.deepEqual(warn(health(published())), []);
+  assert.deepEqual(
+    warn(health({ status: "not_published" })).map((w) => w.action),
+    ["publish"],
+  );
 });
 
-test("nothing is said before the first check has finished", () => {
+test("nothing is said before the first check; the first result then warns", () => {
   assert.deepEqual(warn(null), []);
+  assert.deepEqual(warn(health(published(), prekeys())).map((w) => w.action), ["refresh_prekeys"]);
 });
 
 test("an unpublished identity states the consequence and names the Publish button", () => {
@@ -91,8 +97,12 @@ test("an identity record past its lifetime says how long ago and names Re-publis
   assert.equal(w.button, "Re-publish");
 });
 
-test("an identity record inside its lifetime is left alone: the app republishes it", () => {
+test("an identity record warns from the second its lifetime ends, not a second before", () => {
   assert.deepEqual(warn(health(published(TTL - 1))), []);
+  const [w, ...rest] = warn(health(published(TTL)));
+  assert.equal(w.action, "publish");
+  assert.match(w.text, /expired under an hour ago/);
+  assert.deepEqual(rest, []);
 });
 
 test("a failed background republish is reported with its reason and the retry button", () => {
@@ -121,16 +131,19 @@ test("prekeys running out inside the threshold warn; one second outside does not
   const inside = warn(health(published(), prekeys(NOW - HOUR, NOW + PREKEY_WARNING_SECONDS)));
   assert.equal(inside.length, 1);
   assert.match(inside[0].text, /^Your prekeys run out in 6 hours/);
-  assert.deepEqual(warn(health(published(), prekeys(NOW + 10, NOW + PREKEY_WARNING_SECONDS + 1))), []);
+  const outside = warn(health(published(), prekeys(NOW + 10, NOW + PREKEY_WARNING_SECONDS + 1)));
+  assert.deepEqual(outside, []);
+  // The same pool an hour later is inside the threshold.
+  const later = warn(health(published(), prekeys(NOW + 10, NOW + PREKEY_WARNING_SECONDS + 1)), {
+    now: NOW + HOUR,
+  });
+  assert.deepEqual(later.map((w) => w.action), ["refresh_prekeys"]);
+  assert.match(later[0].text, /run out in 5 hours/);
 });
 
 test("a prekey expiring this very second still counts as live", () => {
   const [w] = warn(health(published(), prekeys(NOW)));
   assert.match(w.text, /run out in under an hour/);
-});
-
-test("the six-hour threshold is the one stated in the code", () => {
-  assert.equal(PREKEY_WARNING_SECONDS, 6 * HOUR);
 });
 
 test("every warning sentence names a button to press", () => {
@@ -187,8 +200,42 @@ test("a result that lands after a switch to another identity is dropped", async 
 });
 
 test("the background republish result sets and clears the failure", () => {
-  noteRepublish({ action: "failed", reason: "timeout" });
+  noteRepublish({ action: "failed", reason: "timeout" }, "alice");
   assert.equal(get(republishError), "timeout");
-  noteRepublish({ action: "republished" });
+  noteRepublish({ action: "republished" }, "alice");
   assert.equal(get(republishError), null);
+});
+
+test("a republish result for an identity that is no longer active is dropped", () => {
+  activeIdentity.set({ username: "bob" });
+  noteRepublish({ action: "failed", reason: "alice's TSIG" }, "alice");
+  assert.equal(get(republishError), null);
+});
+
+test("switching identity clears the previous identity's health and republish error", async () => {
+  api.identityHealth = async () => health({ status: "not_published" });
+  await refreshPublishedStatus();
+  noteRepublish({ action: "failed", reason: "timeout" }, "alice");
+  assert.equal(get(identityHealth).record.status, "not_published");
+
+  const bobCheck = Promise.withResolvers();
+  api.identityHealth = () => bobCheck.promise;
+  api.getIdentityInfo = async () => ({ username: "bob", publish_configured: false });
+  await refreshActiveIdentity();
+  assert.equal(get(activeIdentity).username, "bob");
+  assert.equal(get(identityHealth), null);
+  assert.equal(get(publishedStatus), null);
+  assert.equal(get(republishError), null);
+
+  bobCheck.resolve(health(published()));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(get(identityHealth).record.status, "published");
+});
+
+test("re-reading the same identity keeps its republish error", async () => {
+  noteRepublish({ action: "failed", reason: "timeout" }, "alice");
+  api.identityHealth = async () => health(published());
+  api.getIdentityInfo = async () => ({ username: "alice", publish_configured: true });
+  await refreshActiveIdentity();
+  assert.equal(get(republishError), "timeout");
 });

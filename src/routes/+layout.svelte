@@ -85,8 +85,9 @@
 
   async function runRepublish() {
     try {
+      const who = get(activeIdentity)?.username;
       const res = await api.maybeRepublishIdentity();
-      noteRepublish(res);
+      noteRepublish(res, who);
       if (res.action === "republished") {
         // The Identities page reads $publishedStatus to decide between
         // the Publish button and the "live in DNS" badge. After an

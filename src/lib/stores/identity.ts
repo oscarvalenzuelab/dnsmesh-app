@@ -32,6 +32,8 @@ export function clearIdentityHealth(): void {
 export async function refreshActiveIdentity(): Promise<void> {
   try {
     const info = await api.getIdentityInfo();
+    // Another identity's health and republish error do not describe this one.
+    if (info?.username !== get(activeIdentity)?.username) clearIdentityHealth();
     activeIdentity.set(info);
     if (info) {
       // Fire-and-forget so the network check doesn't block unlock UX.
@@ -69,7 +71,10 @@ export async function refreshPublishedStatus(): Promise<void> {
   );
 }
 
-export function noteRepublish(result: MaybeRepublishResult): void {
+/** `username` is the identity that was active when the republish started;
+ * a result for anyone else is dropped. */
+export function noteRepublish(result: MaybeRepublishResult, username: string | undefined): void {
+  if (get(activeIdentity)?.username !== username) return;
   if (result.action === "republished") republishError.set(null);
   else if (result.action === "failed") republishError.set(result.reason);
 }
