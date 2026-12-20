@@ -16,7 +16,9 @@ pub struct CommandError {
     /// `not_initialized`, `publish_unconfigured`, `invalid_config`,
     /// `contact_not_found`, `no_record_found`, `verify_failed`,
     /// `publish_failed`, `wrong_passphrase`, `verifier_unpinned`,
-    /// `legacy_plaintext_db`, `io`, `net`, `config`, `internal`, `sdk`.
+    /// `legacy_plaintext_db`, `io`, `net`, `config`, `internal`, `sdk`,
+    /// and for the wall: `wall_invalid`, `wall_refused`, `wall_unreachable`,
+    /// `wall_unavailable`.
     pub kind: String,
     /// Human-readable message. Safe to render verbatim.
     pub message: String,
@@ -93,6 +95,15 @@ impl From<dnsmesh_client::ClientError> for CommandError {
                 json!({ "username": username, "addresses": addresses }),
             ),
             CE::Group(msg) => Self::new("group", msg),
+            CE::InvalidWallPost(_) | CE::NotYourWallPost => Self::new("wall_invalid", message),
+            CE::WallUsernameNotAllowed { username } => Self::with_details(
+                "wall_invalid",
+                format!(
+                    "The username `{username}` cannot post on walls. Wall usernames use only \
+                     lowercase letters, digits, dots, dashes and underscores."
+                ),
+                json!({ "username": username }),
+            ),
             CE::NoRecordFound { name } => Self::with_details(
                 "no_record_found",
                 format!("dns record not found at `{name}`"),
@@ -122,6 +133,7 @@ impl From<dnsmesh_client::ClientError> for CommandError {
             }
             CE::Net(_) | CE::Storage(_) => Self::new("io", message),
             CE::Crypto(_)
+            | CE::Wall(_)
             | CE::Identity(_)
             | CE::Prekey(_)
             | CE::Manifest(_)

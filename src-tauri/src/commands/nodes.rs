@@ -646,6 +646,9 @@ pub struct RegisteredTsig {
     pub dns_zone: String,
     pub dns_server: String,
     pub expires_at: Option<i64>,
+    /// The node's HTTPS address, trimmed of a trailing `/`. Saved with the
+    /// publish settings so the app can reach the node's HTTP API later.
+    pub endpoint: String,
 }
 
 /// Run the TSIG-register challenge / sign / confirm dance against a
@@ -783,6 +786,7 @@ pub async fn register_tsig(
         dns_zone: confirm.zone,
         dns_server,
         expires_at: confirm.expires_at,
+        endpoint,
     })
 }
 

@@ -162,6 +162,12 @@ pub struct PublishConfig {
     /// Path to a file holding the TSIG secret. Accepts `base64:`,
     /// `hex:` prefixes or raw bytes.
     pub tsig_secret_path: PathBuf,
+    /// HTTPS address of the node this destination was registered with
+    /// (`register_tsig`'s endpoint), used for the node's HTTP API such as
+    /// the public wall. `None` for configs written before it was kept, or
+    /// entered by hand; the wall then falls back to `https://<zone>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
 }
 
 fn default_tsig_algorithm() -> String {
@@ -426,6 +432,19 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    #[test]
+    fn old_publish_config_without_endpoint_loads() {
+        let json = r#"{"zone":"dmp.example.com","server":"192.0.2.1:53",
+            "tsig_key_name":"k","tsig_algorithm":"hmac-sha256",
+            "tsig_secret_path":"tsig.key"}"#;
+        let cfg: PublishConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(cfg.endpoint, None);
+        let yaml = "zone: dmp.example.com\nserver: 192.0.2.1:53\ntsig_key_name: k\n\
+                    tsig_secret_path: tsig.key\n";
+        let cfg: PublishConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.endpoint, None);
+    }
+
     /// Two `InMemoryDnsStore`s with different content. After swapping
     /// the wrapper's inner reader, queries must observe the new
     /// backend.
@@ -508,6 +527,7 @@ mod tests {
                 tsig_key_name: "dmp-publish".into(),
                 tsig_algorithm: "hmac-sha256".into(),
                 tsig_secret_path: PathBuf::from("tsig.key"),
+                endpoint: Some("https://node.example.com".into()),
             }),
             kdf_salt_base64: None,
             verifier_spk_hex: Some("ab".repeat(32)),
@@ -518,6 +538,10 @@ mod tests {
         assert_eq!(loaded.resolvers.as_ref().unwrap().len(), 1);
         assert!(loaded.publish.is_some());
         assert_eq!(loaded.verifier_spk_hex, Some("ab".repeat(32)));
+        assert_eq!(
+            loaded.publish.as_ref().unwrap().endpoint.as_deref(),
+            Some("https://node.example.com")
+        );
         assert_eq!(
             loaded.claim_via.as_deref(),
             Some(&["claims.example.com".to_string()][..]),

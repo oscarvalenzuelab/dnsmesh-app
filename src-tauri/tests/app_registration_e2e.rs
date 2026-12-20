@@ -113,6 +113,7 @@ async fn desktop_create_register_publish_flow() {
                 tsig_algorithm: registered.algorithm.clone(),
                 tsig_secret_path: String::new(),
                 tsig_secret_base64: Some(registered.secret_base64.clone()),
+                endpoint: Some(registered.endpoint.clone()),
             }),
             resolvers: None,
             claim_via: None,

@@ -114,6 +114,11 @@ pub fn run() {
             commands::nodes::register_tsig,
             commands::nodes::effective_resolvers,
             commands::nodes::refresh_network,
+            // public wall
+            commands::wall::wall_policy,
+            commands::wall::wall_feed,
+            commands::wall::wall_post,
+            commands::wall::wall_delete,
             // import / backup
             commands::import_cli::import_from_cli,
             commands::backup::export_identity_backup,

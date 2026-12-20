@@ -610,6 +610,8 @@ pub struct PublishConfigView {
     pub tsig_key_name: String,
     pub tsig_algorithm: String,
     pub tsig_secret_path: String,
+    /// The node's HTTPS address, when one was remembered at registration.
+    pub endpoint: Option<String>,
 }
 
 #[tauri::command]
@@ -629,6 +631,7 @@ pub async fn get_identity_config(
             tsig_key_name: p.tsig_key_name,
             tsig_algorithm: p.tsig_algorithm,
             tsig_secret_path: p.tsig_secret_path.to_string_lossy().into_owned(),
+            endpoint: p.endpoint,
         }),
         resolvers: cfg.resolvers.unwrap_or_default(),
         claim_via: cfg.claim_via.unwrap_or_default(),
@@ -667,6 +670,38 @@ pub struct PublishConfigInput {
     /// the host materialises it as `<identity-dir>/tsig.key`.
     #[serde(default)]
     pub tsig_secret_base64: Option<String>,
+    /// The node's HTTPS address (`register_tsig`'s `endpoint`). `None`
+    /// keeps the one already saved for the same zone.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+}
+
+/// An endpoint as saved: trimmed, no trailing `/`, `http(s)://` only.
+/// Blank is `None`.
+fn clean_endpoint(endpoint: Option<&str>) -> Result<Option<String>, CommandError> {
+    let Some(e) = endpoint
+        .map(|e| e.trim().trim_end_matches('/'))
+        .filter(|e| !e.is_empty())
+    else {
+        return Ok(None);
+    };
+    if !e.starts_with("http://") && !e.starts_with("https://") {
+        return Err(CommandError::new(
+            "validation",
+            "publish.endpoint must start with http:// or https://",
+        ));
+    }
+    Ok(Some(e.to_string()))
+}
+
+/// A save that names no endpoint keeps the one already saved, as long as
+/// it is for the same zone.
+fn carry_endpoint(publish: &mut PublishConfig, prior: Option<&PublishConfig>) {
+    if publish.endpoint.is_none()
+        && let Some(prior) = prior.filter(|p| p.zone.eq_ignore_ascii_case(&publish.zone))
+    {
+        publish.endpoint.clone_from(&prior.endpoint);
+    }
 }
 
 fn default_tsig_algo() -> String {
@@ -685,6 +720,8 @@ fn materialise_publish_block(
     storage_key: &[u8],
     input: PublishConfigInput,
 ) -> Result<PublishConfig, CommandError> {
+    // Checked before the secret is written, so a bad endpoint leaves nothing behind.
+    let endpoint = clean_endpoint(input.endpoint.as_deref())?;
     let path_str = input.tsig_secret_path.trim();
     let secret_b64 = input
         .tsig_secret_base64
@@ -722,6 +759,7 @@ fn materialise_publish_block(
     };
 
     Ok(PublishConfig {
+        endpoint,
         zone: input.zone,
         server: input.server,
         tsig_key_name: input.tsig_key_name,
@@ -774,6 +812,10 @@ pub async fn update_publish_config(
     let prior = state
         .load_identity_config(&username)
         .map_err(CommandError::from)?;
+    let publish = publish.map(|mut p| {
+        carry_endpoint(&mut p, prior.publish.as_ref());
+        p
+    });
     // `claim_via: None` in the args preserves the prior value (so a
     // settings-page save that only touches publish doesn't wipe the
     // user's configured provider zones). `Some(vec![])` clears it.
@@ -826,6 +868,7 @@ pub async fn update_publish_config(
             tsig_key_name: p.tsig_key_name,
             tsig_algorithm: p.tsig_algorithm,
             tsig_secret_path: p.tsig_secret_path.to_string_lossy().into_owned(),
+            endpoint: p.endpoint,
         }),
         resolvers: cfg.resolvers.unwrap_or_default(),
         claim_via: cfg.claim_via.unwrap_or_default(),
@@ -972,6 +1015,47 @@ pub(crate) fn make_test_state() -> (AppState, tempfile::TempDir) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn publish_for(zone: &str, endpoint: Option<&str>) -> PublishConfig {
+        PublishConfig {
+            zone: zone.into(),
+            server: "192.0.2.1:53".into(),
+            tsig_key_name: "k".into(),
+            tsig_algorithm: "hmac-sha256".into(),
+            tsig_secret_path: "tsig.key".into(),
+            endpoint: endpoint.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn endpoint_is_cleaned_and_checked() {
+        assert_eq!(
+            clean_endpoint(Some(" https://node.example.com/ ")).unwrap(),
+            Some("https://node.example.com".to_string())
+        );
+        assert_eq!(clean_endpoint(Some("  ")).unwrap(), None);
+        assert_eq!(clean_endpoint(None).unwrap(), None);
+        assert_eq!(
+            clean_endpoint(Some("node.example.com")).unwrap_err().kind,
+            "validation"
+        );
+    }
+
+    #[test]
+    fn a_save_without_endpoint_keeps_the_saved_one_for_the_same_zone() {
+        let prior = publish_for("Mesh.Example", Some("https://node.example.com"));
+        let mut same = publish_for("mesh.example", None);
+        carry_endpoint(&mut same, Some(&prior));
+        assert_eq!(same.endpoint.as_deref(), Some("https://node.example.com"));
+
+        let mut other = publish_for("other.example", None);
+        carry_endpoint(&mut other, Some(&prior));
+        assert_eq!(other.endpoint, None);
+
+        let mut given = publish_for("mesh.example", Some("https://new.example.com"));
+        carry_endpoint(&mut given, Some(&prior));
+        assert_eq!(given.endpoint.as_deref(), Some("https://new.example.com"));
+    }
 
     fn dummy_index_entry(state: &AppState, username: &str, domain: &str) {
         let mut idx = state.load_index().unwrap();
