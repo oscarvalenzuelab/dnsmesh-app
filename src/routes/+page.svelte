@@ -7,6 +7,7 @@
     inbox,
     inboxError,
     inboxSaveError,
+    inboxCheckWarning,
     inboxStaleNetwork,
     pollInbox,
     markRead,
@@ -719,6 +720,9 @@
         {/if}
         {#if $inboxError}
           <p class="error small inline-msg">{$inboxError}</p>
+        {/if}
+        {#if $inboxCheckWarning}
+          <p class="warn small inline-msg">{$inboxCheckWarning}</p>
         {/if}
         {#if sendError && !activeKey}
           <p class="error small inline-msg">{sendError}</p>
