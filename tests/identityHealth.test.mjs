@@ -68,7 +68,8 @@ test("an identity nobody could confirm absent is hedged and offers both ways for
   assert.equal(ws[0].tone, "warn");
   assert.match(ws[0].text, /^We could not find your identity in DNS\./);
   assert.match(ws[0].text, /If you have not published it yet, press Publish identity\./);
-  assert.match(ws[0].text, /If you have, your node or network may be down; try again later\.$/);
+  assert.match(ws[0].text, /If you have, your node or network may be down; press Check again later\.$/);
+  assert.deepEqual(ws[0].secondary, { action: "recheck", button: "Check again" });
   assert.doesNotMatch(ws[0].text, /Nobody can message you/);
   assert.equal(ws[0].action, "publish");
   assert.equal(ws[0].button, "Publish identity");
@@ -189,6 +190,7 @@ test("every warning sentence names a button to press", () => {
     for (const configured of [true, false]) {
       for (const w of warn(h, { publishConfigured: configured, republishError: "boom" })) {
         assert.ok(w.text.includes(`ress ${w.button}`), w.text);
+        if (w.secondary) assert.ok(w.text.includes(`ress ${w.secondary.button}`), w.text);
       }
     }
   }

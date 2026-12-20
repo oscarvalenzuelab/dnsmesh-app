@@ -17,6 +17,8 @@ export interface IdentityWarning {
   text: string;
   action: WarningAction;
   button: string;
+  /** A second button the sentence also names. */
+  secondary?: { action: WarningAction; button: string };
 }
 
 export interface WarningInput {
@@ -73,7 +75,7 @@ export function identityWarnings(input: WarningInput): IdentityWarning[] {
   } else if (record.status === "not_found") {
     // Nothing in the zone answered, so this may be unpublished or unreachable.
     const found = "We could not find your identity in DNS.";
-    const down = "If you have, your node or network may be down; try again later.";
+    const down = `If you have, your node or network may be down; press ${RECHECK} later.`;
     out.push(
       publishConfigured
         ? {
@@ -81,6 +83,7 @@ export function identityWarnings(input: WarningInput): IdentityWarning[] {
             text: `${found} If you have not published it yet, press Publish identity. ${down}`,
             action: "publish",
             button: "Publish identity",
+            secondary: { action: "recheck", button: RECHECK },
           }
         : {
             tone: "warn",

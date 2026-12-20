@@ -35,7 +35,7 @@
   let busy = $state(false);
   let failure = $state("");
 
-  async function act(w: IdentityWarning) {
+  async function act(w: { action: IdentityWarning["action"]; button: string }) {
     if (w.action === "settings") {
       void goto("/settings");
       return;
@@ -67,6 +67,10 @@
         <button class:primary={w.tone !== "unknown"} disabled={busy} onclick={() => act(w)}>
           {busy && w.action !== "settings" ? "Working…" : w.button}
         </button>
+        {#if w.secondary}
+          {@const second = w.secondary}
+          <button disabled={busy} onclick={() => act(second)}>{second.button}</button>
+        {/if}
       </div>
     {/each}
     {#if failure}<p class="error">{failure}</p>{/if}

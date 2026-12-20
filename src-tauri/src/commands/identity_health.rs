@@ -8,6 +8,7 @@ use serde::Serialize;
 use tauri::State;
 
 use dnsmesh_client::publish::DEFAULT_IDENTITY_TTL_SECONDS;
+use dnsmesh_core::heartbeat::HeartbeatRecord;
 use dnsmesh_core::identity::{IdentityRecord, identity_domain};
 use dnsmesh_core::prekeys::{Prekey, prekey_rrset_name};
 use dnsmesh_net::DnsRecordReader;
@@ -17,11 +18,23 @@ use crate::state::AppState;
 
 /// The resolver pool returns the same empty answer for a name that is absent
 /// and for a query nobody answered (dnsmesh-net `query_txt_record`). So an
-/// empty identity name proves nothing unless another name in the same zone
-/// does answer through the same resolvers. A node that heartbeats publishes
+/// empty identity name proves nothing unless the node serving the zone is
+/// shown to be up now. A node that heartbeats publishes a signed record at
 /// `_dnsmesh-heartbeat.<zone>`; heartbeats are opt-in, so its absence proves
-/// nothing either.
+/// nothing. Our own prekeys are not evidence: a cache can serve them for up
+/// to 24 hours after the node goes down.
 const HEARTBEAT_PREFIX: &str = "_dnsmesh-heartbeat.";
+
+/// A heartbeat counts only if its signature verifies and its signed
+/// timestamp is within this many seconds of now: three times the node's
+/// default refresh interval of 300 seconds (dmp/server/heartbeat_worker.py).
+const HEARTBEAT_FRESH_SECONDS: u64 = 3 * 300;
+
+fn fresh_heartbeat(records: &[String], now: u64) -> bool {
+    records.iter().any(|wire| {
+        HeartbeatRecord::parse_and_verify(wire, Some(now), HEARTBEAT_FRESH_SECONDS).is_some()
+    })
+}
 
 fn heartbeat_name(domain: &str) -> String {
     format!("{HEARTBEAT_PREFIX}{}", domain.trim_end_matches('.'))
@@ -94,6 +107,7 @@ pub(crate) async fn check_identity_health(
     username: &str,
     domain: &str,
     signing_key: &[u8; 32],
+    now: u64,
 ) -> IdentityHealth {
     let record_name = identity_domain(username, domain);
     let prekey_name = prekey_rrset_name(username, domain);
@@ -101,15 +115,16 @@ pub(crate) async fn check_identity_health(
         reader.query_txt_record(&record_name),
         reader.query_txt_record(&prekey_name),
     );
-    // The zone answered if any of our names came back, or failing that its
-    // heartbeat. Only pay for the heartbeat lookup when it decides something.
-    let ours_answered = matches!(record_txt, Ok(Some(_))) || matches!(prekey_txt, Ok(Some(_)));
-    let answered = ours_answered
+    // An empty answer is believed only if the zone is shown to be answering:
+    // our identity record came back, or the node's heartbeat is fresh. Only
+    // pay for the heartbeat lookup when it decides something.
+    let record_answered = matches!(record_txt, Ok(Some(_)));
+    let answered = record_answered
         || ((matches!(record_txt, Ok(None)) || matches!(prekey_txt, Ok(None)))
-            && matches!(
-                reader.query_txt_record(&heartbeat_name(domain)).await,
-                Ok(Some(_))
-            ));
+            && match reader.query_txt_record(&heartbeat_name(domain)).await {
+                Ok(Some(wires)) => fresh_heartbeat(&wires, now),
+                _ => false,
+            });
     let no_answer = || NO_ANSWER.to_string();
 
     let record = match record_txt {
@@ -161,7 +176,10 @@ pub async fn identity_health(state: State<'_, AppState>) -> CommandResult<Identi
         .ok()
         .and_then(|b| b.try_into().ok())
         .ok_or_else(|| CommandError::new("internal", "signing key is not 32 bytes"))?;
-    Ok(check_identity_health(reader.as_ref(), &username, &domain, &signing_key).await)
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    Ok(check_identity_health(reader.as_ref(), &username, &domain, &signing_key, now).await)
 }
 
 #[cfg(test)]
@@ -196,8 +214,31 @@ mod tests {
         .unwrap()
     }
 
+    fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    /// A heartbeat for ZONE signed by a node operator, with timestamp `ts`.
+    fn signed_heartbeat(ts: u64) -> String {
+        let operator = DmpCrypto::generate();
+        HeartbeatRecord {
+            endpoint: "https://node.example.com".into(),
+            operator_spk: operator.signing_public_key_bytes(),
+            version: "test".into(),
+            ts,
+            exp: ts + 86_400,
+            capabilities: 0,
+            claim_provider_zone: String::new(),
+        }
+        .sign(&operator)
+        .unwrap()
+    }
+
     async fn check(store: &InMemoryDnsStore, me: &DmpCrypto) -> IdentityHealth {
-        check_identity_health(store, USER, ZONE, &me.signing_public_key_bytes()).await
+        check_identity_health(store, USER, ZONE, &me.signing_public_key_bytes(), now()).await
     }
 
     #[tokio::test]
@@ -230,18 +271,34 @@ mod tests {
     /// Resolvers pointed only at the user's own node: it answers for its
     /// own zone, so an absent identity there is definitely unpublished.
     #[tokio::test]
-    async fn absent_identity_with_the_zone_heartbeat_answering_is_not_published() {
+    async fn absent_identity_with_a_fresh_signed_heartbeat_is_not_published() {
         let me = DmpCrypto::generate();
         let store = InMemoryDnsStore::new();
-        put(
-            &store,
-            &format!("_dnsmesh-heartbeat.{ZONE}"),
-            "v=dmp1;t=heartbeat;d=x",
-        )
-        .await;
+        put(&store, &heartbeat_name(ZONE), &signed_heartbeat(now() - 60)).await;
         let health = check(&store, &me).await;
         assert_eq!(health.record, RecordHealth::NotPublished);
         assert_eq!(health.prekeys, PrekeyHealth::Checked { expiries: vec![] });
+    }
+
+    /// A cache can keep serving a heartbeat after the node is gone; one
+    /// signed longer ago than the freshness bound proves nothing.
+    #[tokio::test]
+    async fn a_stale_heartbeat_leaves_an_absent_identity_hedged() {
+        let me = DmpCrypto::generate();
+        let store = InMemoryDnsStore::new();
+        let stale = now() - HEARTBEAT_FRESH_SECONDS - 60;
+        put(&store, &heartbeat_name(ZONE), &signed_heartbeat(stale)).await;
+        let health = check(&store, &me).await;
+        assert_eq!(health.record, RecordHealth::NotFound);
+    }
+
+    #[tokio::test]
+    async fn an_unsigned_heartbeat_leaves_an_absent_identity_hedged() {
+        let me = DmpCrypto::generate();
+        let store = InMemoryDnsStore::new();
+        put(&store, &heartbeat_name(ZONE), "v=dmp1;t=heartbeat;d=x").await;
+        let health = check(&store, &me).await;
+        assert_eq!(health.record, RecordHealth::NotFound);
     }
 
     /// The user's own node is down: public resolvers fail on every name in
@@ -268,10 +325,10 @@ mod tests {
         );
     }
 
-    /// Our own prekeys answering shows the zone is reachable as well as a
-    /// heartbeat would.
+    /// Our own prekeys can come from a cache while the node is down, so
+    /// they do not make an absent identity definite.
     #[tokio::test]
-    async fn absent_identity_beside_our_prekeys_is_not_published() {
+    async fn absent_identity_beside_our_prekeys_is_still_hedged() {
         let me = DmpCrypto::generate();
         let store = InMemoryDnsStore::new();
         put(
@@ -281,7 +338,8 @@ mod tests {
         )
         .await;
         let health = check(&store, &me).await;
-        assert_eq!(health.record, RecordHealth::NotPublished);
+        assert_eq!(health.record, RecordHealth::NotFound);
+        assert_eq!(health.prekeys, PrekeyHealth::Checked { expiries: vec![10] });
     }
 
     #[tokio::test]
@@ -317,8 +375,14 @@ mod tests {
     #[tokio::test]
     async fn a_failed_lookup_is_unknown_with_its_reason() {
         let me = DmpCrypto::generate();
-        let health =
-            check_identity_health(&FailingReader, USER, ZONE, &me.signing_public_key_bytes()).await;
+        let health = check_identity_health(
+            &FailingReader,
+            USER,
+            ZONE,
+            &me.signing_public_key_bytes(),
+            now(),
+        )
+        .await;
         let reason = NetError::InvalidConfig("resolver down".into()).to_string();
         assert_eq!(
             health.record,
