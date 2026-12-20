@@ -447,6 +447,7 @@
               {/if}
             </button>
             <button type="button" class="overflow-item" onclick={() => navTo("/contacts")}>Contacts</button>
+            <button type="button" class="overflow-item" onclick={() => navTo("/public")}>Public wall</button>
             <button type="button" class="overflow-item" onclick={() => navTo("/identities")}>Identities</button>
             <button type="button" class="overflow-item" onclick={() => navTo("/settings")}>Settings</button>
             <button type="button" class="overflow-item" onclick={() => navTo("/about")}>About</button>

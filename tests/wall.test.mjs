@@ -142,3 +142,12 @@ test("a delete that finishes after a switch leaves the new feed alone", async ()
   await pending;
   assert.deepEqual(get(wallFeed).map((p) => p.id), ["a"]);
 });
+
+test("public page never uses raw html", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(
+    fileURLToPath(new URL("../src/routes/public/+page.svelte", import.meta.url)),
+    "utf8",
+  );
+  assert.ok(!src.includes("{@html"));
+});

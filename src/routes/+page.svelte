@@ -572,6 +572,13 @@
     tick().then(() => opener?.focus());
   }
 
+  function openPublicWall() {
+    // The page takes over, so do not hand focus back to the opener.
+    pickerOpenerEl = null;
+    closePicker();
+    void goto("/public");
+  }
+
   function openNewGroup() {
     // The next dialog takes the focus, so do not hand it back.
     pickerOpenerEl = null;
@@ -1045,6 +1052,11 @@
           class="new-group"
           onclick={openNewGroup}
         >👥 New group</button>
+        <button
+          type="button"
+          class="new-group"
+          onclick={openPublicWall}
+        >🌐 Public wall</button>
         <label class="search-label">
           <span>Search contacts</span>
           <input
