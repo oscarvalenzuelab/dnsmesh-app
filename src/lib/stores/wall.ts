@@ -11,10 +11,14 @@ export const wallError = writable<string | null>(null);
 /// True once a load of an available wall has succeeded, until the next
 /// failure or clear. Until then an empty feed says nothing about the wall.
 export const wallLoaded = writable<boolean>(false);
-/// Show "nothing on the wall" only for a wall that loaded and is empty.
+/// Rows the last load left out because they could not be checked.
+export const wallUnchecked = writable<number>(0);
+/// Show "nothing on the wall" only for a wall that loaded, is empty, and
+/// left nothing out: posts that could not be checked may still be there.
 export const wallEmpty = derived(
-  [wallLoaded, wallPolicy, wallFeed],
-  ([loaded, policy, feed]) => loaded && policy?.available === true && feed.length === 0,
+  [wallLoaded, wallPolicy, wallFeed, wallUnchecked],
+  ([loaded, policy, feed, unchecked]) =>
+    loaded && policy?.available === true && feed.length === 0 && unchecked === 0,
 );
 /// The unsent post and the post awaiting a second Delete click. Both belong
 /// to the identity that was active when they were made, so a clear drops them.
@@ -76,7 +80,8 @@ export async function loadWall(): Promise<void> {
     ]);
     if (session !== start || loads !== load) return;
     wallPolicy.set(policy);
-    wallFeed.set(policy.available ? feed : []);
+    wallFeed.set(policy.available ? feed.posts : []);
+    wallUnchecked.set(policy.available ? feed.unchecked : 0);
     wallError.set(null);
     wallLoaded.set(policy.available);
   } catch (err) {
@@ -85,6 +90,7 @@ export async function loadWall(): Promise<void> {
     if (errorKind(err) === "wall_unavailable") {
       wallPolicy.set(UNAVAILABLE);
       wallFeed.set([]);
+      wallUnchecked.set(0);
       wallError.set(null);
       return;
     }
@@ -94,7 +100,8 @@ export async function loadWall(): Promise<void> {
   }
 }
 
-/// Returns whether the post went out; `wallError` says why not.
+/// Returns whether the post went out; `wallError` says why not. The draft is
+/// cleared only if it is still the text that was sent, for the same identity.
 export async function postToWall(text: string): Promise<boolean> {
   const start = session;
   try {
@@ -102,10 +109,20 @@ export async function postToWall(text: string): Promise<boolean> {
     if (session !== start) return false;
     // A load already in flight answers from before this post.
     loads += 1;
-    wallFeed.update((feed) => [made, ...feed]);
-    wallPolicy.update((p) =>
-      p && p.remaining !== null ? { ...p, remaining: Math.max(0, p.remaining - 1) } : p,
-    );
+    // A load that finished while the post was on its way may already have
+    // it, and its policy already counted it.
+    let inserted = false;
+    wallFeed.update((feed) => {
+      if (feed.some((p) => p.author === made.author && p.id === made.id)) return feed;
+      inserted = true;
+      return [made, ...feed];
+    });
+    if (inserted) {
+      wallPolicy.update((p) =>
+        p && p.remaining !== null ? { ...p, remaining: Math.max(0, p.remaining - 1) } : p,
+      );
+    }
+    if (get(wallDraft) === text) wallDraft.set("");
     wallError.set(null);
     return true;
   } catch (err) {
@@ -135,6 +152,7 @@ export function clearWall(): void {
   wallPolicy.set(null);
   wallError.set(null);
   wallLoaded.set(false);
+  wallUnchecked.set(0);
   wallDraft.set("");
   wallConfirming.set("");
 }

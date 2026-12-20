@@ -214,6 +214,15 @@ pub struct WallPostView {
     pub mine: bool,
 }
 
+/// The checked feed, and how many rows were left out because they could
+/// not be checked. While that is above zero the wall is not known to be
+/// empty, even when `posts` is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct WallFeedView {
+    pub posts: Vec<WallPostView>,
+    pub unchecked: u32,
+}
+
 /// A row of `GET /v1/wall`.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct FeedRow {
@@ -266,14 +275,14 @@ pub(crate) async fn parse_feed<F, Fut>(
     body: &str,
     me: &str,
     verify: F,
-) -> CommandResult<Vec<WallPostView>>
+) -> CommandResult<WallFeedView>
 where
     F: Fn(String) -> Fut,
     Fut: Future<Output = Result<Option<WallPost>, ClientError>> + Send + 'static,
 {
     let rows = parse_feed_rows(body)?;
     if rows.is_empty() {
-        return Ok(Vec::new());
+        return Ok(WallFeedView::default());
     }
     let permits = Arc::new(Semaphore::new(VERIFY_CONCURRENCY));
     let mut checks = JoinSet::new();
@@ -320,7 +329,10 @@ where
     if shown.is_empty() && unchecked > 0 {
         return Err(CommandError::new("wall_unchecked", WALL_UNCHECKED));
     }
-    Ok(shown)
+    Ok(WallFeedView {
+        posts: shown,
+        unchecked: u32::try_from(unchecked).unwrap_or(u32::MAX),
+    })
 }
 
 /// The wire of this identity's post `id` in a feed, or the "already gone"
@@ -462,7 +474,7 @@ pub async fn wall_policy(
 pub async fn wall_feed(
     identity: String,
     state: State<'_, AppState>,
-) -> CommandResult<Vec<WallPostView>> {
+) -> CommandResult<WallFeedView> {
     let session = WallSession::of(&state, &identity).await?;
     let body = fetch_feed(&session.base_url).await?;
     let client = Arc::clone(&session.client);
@@ -712,7 +724,8 @@ mod tests {
                 }
             })
             .await
-            .unwrap();
+            .unwrap()
+            .posts;
         let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
         assert_eq!(ids, vec![good.post_id_hex(), mine.post_id_hex()]);
         assert_eq!(views[0].text, "hello");
@@ -741,7 +754,8 @@ mod tests {
             Ok(WallPost::parse_and_verify(&wire))
         })
         .await
-        .unwrap();
+        .unwrap()
+        .posts;
         let ids: Vec<String> = views.iter().map(|v| v.id.clone()).collect();
         assert_eq!(ids, vec![d.post_id_hex()]);
     }
@@ -758,7 +772,8 @@ mod tests {
             Ok(WallPost::parse_and_verify(&wire))
         })
         .await
-        .unwrap();
+        .unwrap()
+        .posts;
         assert_eq!(views[0].text, "signed words");
         assert_eq!(views[0].ts, p.ts);
     }
@@ -844,7 +859,8 @@ mod tests {
             Ok(WallPost::parse_and_verify(&wire))
         })
         .await
-        .unwrap();
+        .unwrap()
+        .posts;
         assert_eq!(views.len(), 1);
     }
 
@@ -875,14 +891,16 @@ mod tests {
             |_wire: String| async move { Ok(None) },
         )
         .await
-        .unwrap();
+        .unwrap()
+        .posts;
         assert!(views.is_empty());
         // an empty feed is not unchecked either
         let views = parse_feed(&feed_of(&[]), "me@mesh.example", |_wire: String| async {
             Err(ClientError::Net(NetError::NoUsableAnswer))
         })
         .await
-        .unwrap();
+        .unwrap()
+        .posts;
         assert!(views.is_empty());
     }
 
@@ -901,7 +919,8 @@ mod tests {
             Ok(WallPost::parse_and_verify(&wire))
         })
         .await
-        .unwrap();
+        .unwrap()
+        .posts;
         let ids: Vec<String> = views.iter().map(|v| v.id.clone()).collect();
         assert_eq!(ids, vec![b.post_id_hex()]);
     }
@@ -932,7 +951,8 @@ mod tests {
             }
         })
         .await
-        .unwrap();
+        .unwrap()
+        .posts;
         assert_eq!(views.len(), 20);
         let peak = peak.load(Ordering::SeqCst);
         assert!(peak <= 8 && peak > 1, "peak concurrency was {peak}");
@@ -998,6 +1018,43 @@ mod tests {
         let feed = parse_feed_rows(&body).unwrap();
         let err = find_own_wire(&feed, "me@mesh.example", &theirs.post_id_hex()).unwrap_err();
         assert_eq!(err.message, POST_ALREADY_GONE);
+    }
+
+    #[test]
+    fn delete_refuses_my_wire_in_a_row_labelled_someone_else() {
+        let c = DmpCrypto::from_private_bytes(&[5; 32]).unwrap();
+        // The wire is mine and has the id, but the row says it is alice's.
+        let (mine, mine_wire) = post(&c, 8, "me", "mesh.example", "x");
+        let body = feed_of(&[row(&mine, "alice@mesh.example", "mesh.example", &mine_wire)]);
+        let feed = parse_feed_rows(&body).unwrap();
+        let err = find_own_wire(&feed, "me@mesh.example", &mine.post_id_hex()).unwrap_err();
+        assert_eq!(err.message, POST_ALREADY_GONE);
+    }
+
+    #[tokio::test]
+    async fn the_feed_says_how_many_rows_could_not_be_checked() {
+        let c = DmpCrypto::from_private_bytes(&[5; 32]).unwrap();
+        let (a, a_wire) = post(&c, 1, "alice", "mesh.example", "checked");
+        let (b, b_wire) = post(&c, 2, "bob", "mesh.example", "lookup failed");
+        let body = feed_of(&[
+            row(&a, "alice@mesh.example", "mesh.example", &a_wire),
+            row(&b, "bob@mesh.example", "mesh.example", &b_wire),
+        ]);
+        let unchecked = b_wire.clone();
+        let feed = parse_feed(&body, "me@mesh.example", move |wire: String| {
+            let lost = wire == unchecked;
+            async move {
+                if lost {
+                    Ok(None)
+                } else {
+                    Ok(WallPost::parse_and_verify(&wire))
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(feed.posts.len(), 1);
+        assert_eq!(feed.unchecked, 1);
     }
 
     use std::io::{Read, Write};

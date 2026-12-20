@@ -40,7 +40,8 @@
     if (posting || !canPost($wallPolicy, $wallDraft)) return;
     posting = true;
     try {
-      if (await postToWall($wallDraft)) wallDraft.set("");
+      // The store clears the draft if it is still the text that went out.
+      await postToWall($wallDraft);
     } finally {
       posting = false;
     }

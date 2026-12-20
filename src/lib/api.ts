@@ -125,6 +125,12 @@ export interface WallPostView {
   mine: boolean;
 }
 
+/** The checked feed; `unchecked` rows could not be checked and are left out. */
+export interface WallFeedView {
+  posts: WallPostView[];
+  unchecked: number;
+}
+
 export interface PublishConfigView {
   zone: string;
   server: string;
@@ -241,7 +247,7 @@ export const api = {
   // public wall. `identity` is who the user is acting as.
   wallPolicy: (identity: string): Promise<WallPolicyView> =>
     invoke("wall_policy", { identity }),
-  wallFeed: (identity: string): Promise<WallPostView[]> =>
+  wallFeed: (identity: string): Promise<WallFeedView> =>
     invoke("wall_feed", { identity }),
   wallPost: (identity: string, text: string): Promise<WallPostView> =>
     invoke("wall_post", { identity, text }),
