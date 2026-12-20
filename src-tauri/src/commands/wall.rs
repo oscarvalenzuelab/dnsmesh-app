@@ -661,7 +661,7 @@ mod tests {
         ] {
             let err = wall_error(ClientError::InvalidWallPost(problem));
             assert_eq!(err.kind, "wall_invalid");
-            assert!(!err.message.is_empty());
+            assert_ne!(err.message, "");
             messages.push(err.message);
         }
         for (i, a) in messages.iter().enumerate() {
@@ -893,7 +893,7 @@ mod tests {
         .await
         .unwrap()
         .posts;
-        assert!(views.is_empty());
+        assert_eq!(views.len(), 0);
         // an empty feed is not unchecked either
         let views = parse_feed(&feed_of(&[]), "me@mesh.example", |_wire: String| async {
             Err(ClientError::Net(NetError::NoUsableAnswer))
@@ -901,7 +901,7 @@ mod tests {
         .await
         .unwrap()
         .posts;
-        assert!(views.is_empty());
+        assert_eq!(views.len(), 0);
     }
 
     #[tokio::test]
