@@ -12,12 +12,13 @@ const server = await createServer({
 after(() => server.close());
 const { api } = await server.ssrLoadModule("/src/lib/api.ts");
 const { activeIdentity } = await server.ssrLoadModule("/src/lib/stores/identity.ts");
-const { inbox, inboxError, inboxSaveError, clearInbox, deleteMessages, hydrateInbox, pollInbox, markRead } =
+const { inbox, inboxError, inboxSaveError, inboxCheckWarning, clearInbox, deleteMessages, hydrateInbox, pollInbox, markRead } =
   await server.ssrLoadModule("/src/lib/stores/inbox.ts");
 
 const pulled = (...ids) => ({
   messages: ids.map((msg_id_hex) => ({ msg_id_hex })),
   save_error: null,
+  check_error: null,
 });
 
 beforeEach(() => {
@@ -111,6 +112,37 @@ test("the could-not-save warning stays through later checks until a lock", async
   assert.equal(get(inboxSaveError), "disk full");
   clearInbox();
   assert.equal(get(inboxSaveError), null);
+});
+
+test("a check that could not look at some messages says so until a check that could", async () => {
+  const reason = "Some messages could not be checked: lookup timed out. They will be tried again.";
+  api.receiveMessages = async () => ({ ...pulled("a"), check_error: reason });
+  assert.equal(await pollInbox(), 1);
+  assert.deepEqual(get(inbox).map((r) => r.msg_id_hex), ["a"]);
+  assert.equal(get(inboxCheckWarning), reason);
+  assert.equal(get(inboxError), null);
+  // Also when that check brought nothing new.
+  api.receiveMessages = async () => ({ ...pulled(), check_error: reason });
+  await pollInbox();
+  assert.equal(get(inboxCheckWarning), reason);
+  api.receiveMessages = async () => pulled();
+  await pollInbox();
+  assert.equal(get(inboxCheckWarning), null);
+});
+
+test("the could-not-check warning goes with a lock and does not follow a switch", async () => {
+  api.receiveMessages = async () => ({ ...pulled(), check_error: "for alice" });
+  await pollInbox();
+  clearInbox();
+  assert.equal(get(inboxCheckWarning), null);
+  const delayed = Promise.withResolvers();
+  api.receiveMessages = () => delayed.promise;
+  const old = pollInbox();
+  clearInbox();
+  activeIdentity.set({ username: "bob" });
+  delayed.resolve({ ...pulled(), check_error: "for alice" });
+  await old;
+  assert.equal(get(inboxCheckWarning), null);
 });
 
 test("100 read receipts produce one store update and one persistence call", async () => {

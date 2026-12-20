@@ -13,6 +13,10 @@ export const inboxError = writable<string | null>(null);
 // until the next lock. Kept apart from `inboxError`, which every check
 // resets, so the warning stays up as long as that is true.
 export const inboxSaveError = writable<string | null>(null);
+// Set when the last check could not look at some messages. They were left
+// unread and the next check tries them again, so the next check that
+// returns replaces this.
+export const inboxCheckWarning = writable<string | null>(null);
 
 // Set to `true` when consecutive `pollInbox` failures keep happening
 // even after an automatic resolver-pool rebuild. The UI surfaces this
@@ -89,7 +93,7 @@ export function pollInbox(): Promise<number> {
 async function pullMessages(start: number, username: string): Promise<number> {
   inboxError.set(null);
   try {
-    const { messages: fresh, save_error } = await api.receiveMessages();
+    const { messages: fresh, save_error, check_error } = await api.receiveMessages();
     // A check can bring new groups and member lists. The mail does not wait
     // for that.
     if (isCurrent(start, username)) {
@@ -105,6 +109,7 @@ async function pullMessages(start: number, username: string): Promise<number> {
       if (save_error) inboxSaveError.set(save_error);
       return 0;
     }
+    inboxCheckWarning.set(check_error);
     if (!fresh.length) {
       onPollSuccess();
       return 0;
@@ -213,6 +218,7 @@ export function clearInbox(): void {
   inbox.set([]);
   inboxError.set(null);
   inboxSaveError.set(null);
+  inboxCheckWarning.set(null);
   consecutiveFailures = 0;
   autoRefreshFired = false;
   inboxStaleNetwork.set(false);

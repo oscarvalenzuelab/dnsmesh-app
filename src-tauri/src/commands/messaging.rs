@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use dnsmesh_client::addressing::{SLOT_COUNT, slot_domain};
-use dnsmesh_client::{DmpClient, InboxMessage, SendOptions};
+use dnsmesh_client::{ClientError, DmpClient, InboxMessage, Received, SendOptions};
 use dnsmesh_core::manifest::SlotManifest;
 
 use crate::commands::inbox::{PersistedGroup, append_for_username};
@@ -208,6 +208,48 @@ pub struct ReceiveMessagesResult {
     /// Set when some of `messages` could not be written to the inbox. They
     /// will not be delivered again, so the UI shows them and this warning.
     pub save_error: Option<String>,
+    /// Set when the check could not look at some messages. They were left
+    /// unread and the next check tries them again.
+    pub check_error: Option<String>,
+}
+
+/// What the walks of one check returned, and the first reason one of them
+/// could not look at some messages.
+#[derive(Default)]
+struct Checked {
+    messages: Vec<InboxMessage>,
+    first_failure: Option<String>,
+}
+
+impl Checked {
+    fn add(&mut self, received: Received) {
+        if let Some(e) = &received.error {
+            self.note(e);
+        }
+        self.messages.extend(received.messages);
+    }
+
+    fn note(&mut self, error: &ClientError) {
+        self.first_failure.get_or_insert_with(|| error.to_string());
+    }
+
+    fn warning(&self) -> Option<String> {
+        self.first_failure.as_ref().map(|reason| {
+            format!("Some messages could not be checked: {reason}. They will be tried again.")
+        })
+    }
+
+    fn into_result(self, save_error: Option<String>) -> ReceiveMessagesResult {
+        ReceiveMessagesResult {
+            check_error: self.warning(),
+            messages: self
+                .messages
+                .into_iter()
+                .map(InboxMessageView::from)
+                .collect(),
+            save_error,
+        }
+    }
 }
 
 /// Write freshly received messages to `username`'s inbox file.
@@ -240,7 +282,8 @@ async fn save_received(
 /// of our authoritative zone) show up in the same call. Per-provider
 /// failures are logged via `tracing` and don't abort the merge — a
 /// single provider being down should never block delivery from our
-/// own zone.
+/// own zone. Such a failure, and messages a walk could not look at, are
+/// returned in `check_error` so the inbox can say they will be tried again.
 ///
 /// Messages are written to the inbox of the identity the check started
 /// with, before this returns. The SDK never delivers a message twice, so
@@ -260,18 +303,20 @@ pub async fn receive_messages(state: State<'_, AppState>) -> CommandResult<Recei
             active.claim_via.clone(),
         )
     };
-    let mut messages = client.receive_messages().await?;
-    let mut saved = save_received(&state, &client, &username, &messages).await;
+    let mut check = Checked::default();
+    let first = client.receive_messages_reporting().await?;
+    let mut saved = save_received(&state, &client, &username, &first.messages).await;
+    check.add(first);
     for provider in &claim_via {
         // Don't pull more messages that can't be stored. Left alone, they
         // are still there for a later check.
         if saved.is_err() {
             break;
         }
-        match client.receive_via_claim(provider).await {
-            Ok(mut more) => {
-                saved = save_received(&state, &client, &username, &more).await;
-                messages.append(&mut more);
+        match client.receive_via_claim_reporting(provider).await {
+            Ok(more) => {
+                saved = save_received(&state, &client, &username, &more.messages).await;
+                check.add(more);
             }
             Err(e) => {
                 tracing::warn!(
@@ -279,6 +324,7 @@ pub async fn receive_messages(state: State<'_, AppState>) -> CommandResult<Recei
                     error = %e,
                     "claim-via receive failed; skipping this provider for the current poll",
                 );
+                check.note(&e);
             }
         }
     }
@@ -289,10 +335,7 @@ pub async fn receive_messages(state: State<'_, AppState>) -> CommandResult<Recei
             e.message
         )
     });
-    Ok(ReceiveMessagesResult {
-        messages: messages.into_iter().map(InboxMessageView::from).collect(),
-        save_error,
-    })
+    Ok(check.into_result(save_error))
 }
 
 /// One slot manifest the diagnostic walk found, plus the call's
@@ -642,6 +685,72 @@ mod tests {
                 "dmp.dnsmesh.io".to_string(),
             ],
         );
+    }
+
+    fn message(id: u8) -> InboxMessage {
+        InboxMessage {
+            sender_signing_pk: [1; 32],
+            plaintext: vec![id],
+            timestamp: 0,
+            msg_id: [id; 16],
+            sender_label: None,
+            group: None,
+        }
+    }
+
+    fn received(ids: &[u8], error: Option<&str>) -> Received {
+        Received {
+            messages: ids.iter().copied().map(message).collect(),
+            unchecked: usize::from(error.is_some()),
+            error: error.map(|e| ClientError::InvalidConfig(e.to_string())),
+        }
+    }
+
+    /// Messages a walk opened are kept when it could not look at others,
+    /// and the user is told the first reason.
+    #[test]
+    fn a_partial_check_keeps_its_messages_and_says_why() {
+        let mut check = Checked::default();
+        check.add(received(&[1], None));
+        assert_eq!(check.warning(), None);
+        check.add(received(&[2, 3], Some("first reason")));
+        check.add(received(&[4], Some("second reason")));
+        let ids: Vec<u8> = check.messages.iter().map(|m| m.plaintext[0]).collect();
+        assert_eq!(ids, [1, 2, 3, 4]);
+        let warning = check.warning().expect("a warning");
+        assert!(
+            warning.starts_with("Some messages could not be checked: "),
+            "{warning}"
+        );
+        assert!(warning.contains("first reason"), "{warning}");
+        assert!(!warning.contains("second reason"), "{warning}");
+        assert!(warning.ends_with("They will be tried again."), "{warning}");
+    }
+
+    /// A claim provider that could not be read at all leaves its messages
+    /// there for the next check, which is the same thing to the user.
+    #[test]
+    fn a_provider_that_failed_is_reported_too() {
+        let mut check = Checked::default();
+        check.add(received(&[1], None));
+        check.note(&ClientError::InvalidConfig("provider down".into()));
+        assert!(check.warning().unwrap().contains("provider down"));
+        assert_eq!(check.messages.len(), 1);
+    }
+
+    #[test]
+    fn receive_result_carries_the_check_warning() {
+        let mut check = Checked::default();
+        check.add(received(&[], Some("slow")));
+        let result = check.into_result(None);
+        let s = serde_json::to_string(&result).unwrap();
+        assert!(
+            s.contains("\"check_error\":\"Some messages could not be checked"),
+            "{s}"
+        );
+        assert!(s.contains("\"save_error\":null"), "{s}");
+        let s = serde_json::to_string(&Checked::default().into_result(None)).unwrap();
+        assert!(s.contains("\"check_error\":null"), "{s}");
     }
 
     /// Decision strings drive the per-manifest status badge in the

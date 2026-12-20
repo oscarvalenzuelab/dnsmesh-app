@@ -356,6 +356,11 @@ export interface ReceiveMessagesResult {
   messages: InboxMessageView[];
   /** Set when some of `messages` could not be written to the inbox file. */
   save_error: string | null;
+  /**
+   * Set when the check could not look at some messages. They stay unread
+   * and the next check tries them again.
+   */
+  check_error: string | null;
 }
 
 export interface InboxMessageView {
