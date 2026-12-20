@@ -7,6 +7,7 @@
     publishedStatus,
     refreshActiveIdentity,
     refreshPublishedStatus,
+    republishError,
   } from "$lib/stores/identity";
   import { clearInbox } from "$lib/stores/inbox";
   import { clearSent } from "$lib/stores/sent";
@@ -728,6 +729,7 @@
     busy = true;
     try {
       await api.publishIdentity();
+      republishError.set(null);
       info = "PUBLISHED.";
       void refreshPublishedStatus();
     } catch (err) {
@@ -747,6 +749,7 @@
         ttl_seconds: prekeyTtl,
       });
       info = `Published ${result.published} prekey(s).`;
+      void refreshPublishedStatus();
     } catch (err) {
       error = formatPublishError(err);
     } finally {

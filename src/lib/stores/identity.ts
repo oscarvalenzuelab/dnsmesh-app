@@ -1,12 +1,33 @@
 // Active identity store. `null` means no identity unlocked.
 
-import { writable } from "svelte/store";
-import { api, type IdentityInfo, type PublishedStatus } from "$lib/api";
+import { get, writable } from "svelte/store";
+import {
+  api,
+  errorText,
+  type IdentityHealth,
+  type IdentityInfo,
+  type MaybeRepublishResult,
+  type PublishedStatus,
+} from "$lib/api";
 
 export const activeIdentity = writable<IdentityInfo | null>(null);
 
 // Cached DNS-publish status; `null` is treated as "unknown, show Publish".
+// Derived from `identityHealth` so the row and the warnings never disagree.
 export const publishedStatus = writable<PublishedStatus | null>(null);
+
+// What DNS says about the active identity's record and prekeys; `null`
+// until the first check finishes.
+export const identityHealth = writable<IdentityHealth | null>(null);
+
+// Reason the last background republish failed; cleared when one succeeds.
+export const republishError = writable<string | null>(null);
+
+export function clearIdentityHealth(): void {
+  publishedStatus.set(null);
+  identityHealth.set(null);
+  republishError.set(null);
+}
 
 export async function refreshActiveIdentity(): Promise<void> {
   try {
@@ -16,19 +37,39 @@ export async function refreshActiveIdentity(): Promise<void> {
       // Fire-and-forget so the network check doesn't block unlock UX.
       void refreshPublishedStatus();
     } else {
-      publishedStatus.set(null);
+      clearIdentityHealth();
     }
   } catch {
     activeIdentity.set(null);
-    publishedStatus.set(null);
+    clearIdentityHealth();
   }
 }
 
 export async function refreshPublishedStatus(): Promise<void> {
+  const who = get(activeIdentity)?.username;
+  let health: IdentityHealth;
   try {
-    const status = await api.isIdentityPublished();
-    publishedStatus.set(status);
-  } catch {
-    publishedStatus.set(null);
+    health = await api.identityHealth();
+  } catch (err) {
+    // A failed check is "could not check", never "fine" and never "broken".
+    const reason = errorText(err);
+    health = {
+      record: { status: "unknown", reason },
+      prekeys: { status: "unknown", reason },
+      record_ttl_seconds: 0,
+    };
   }
+  // A check that outlived a lock or a switch describes someone else.
+  if (get(activeIdentity)?.username !== who) return;
+  identityHealth.set(health);
+  publishedStatus.set(
+    health.record.status === "unknown"
+      ? { status: "unknown", reason: health.record.reason }
+      : { status: health.record.status },
+  );
+}
+
+export function noteRepublish(result: MaybeRepublishResult): void {
+  if (result.action === "republished") republishError.set(null);
+  else if (result.action === "failed") republishError.set(result.reason);
 }

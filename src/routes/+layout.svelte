@@ -5,10 +5,12 @@
   import { goto } from "$app/navigation";
   import {
     activeIdentity,
-    publishedStatus,
+    clearIdentityHealth,
+    noteRepublish,
     refreshActiveIdentity,
     refreshPublishedStatus,
   } from "$lib/stores/identity";
+  import IdentityWarnings from "$lib/components/IdentityWarnings.svelte";
   import { clearInbox, hydrateInbox, pollInbox } from "$lib/stores/inbox";
   import { contacts, refreshContacts } from "$lib/stores/contacts";
   import { clearSent, hydrateSent } from "$lib/stores/sent";
@@ -84,6 +86,7 @@
   async function runRepublish() {
     try {
       const res = await api.maybeRepublishIdentity();
+      noteRepublish(res);
       if (res.action === "republished") {
         // The Identities page reads $publishedStatus to decide between
         // the Publish button and the "live in DNS" badge. After an
@@ -252,7 +255,7 @@
 
   async function lock() {
     activeIdentity.set(null);
-    publishedStatus.set(null);
+    clearIdentityHealth();
     closeMenus();
     switchTarget = "";
     switchPassphrase = "";
@@ -449,6 +452,12 @@
       </div>
     </div>
   </header>
+
+  <!-- Its own grid row, always present so `main` keeps the 1fr row; empty
+       when there is nothing to warn about. -->
+  <div class="identity-strip">
+    <IdentityWarnings />
+  </div>
 
   <main class="content" class:full={page.url.pathname !== "/"}>
     {@render children()}
@@ -674,7 +683,7 @@
        devices with edge-to-edge windows (Android, iOS notch). On
        desktop, env(safe-area-inset-top) resolves to 0 and the row
        collapses to its content height, which matches the prior 52px. */
-    grid-template-rows: auto 1fr;
+    grid-template-rows: auto auto 1fr;
     height: 100vh;
     background: var(--bg);
   }

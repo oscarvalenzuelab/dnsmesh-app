@@ -185,6 +185,7 @@ export const api = {
     invoke("update_publish_config", { args }),
   isIdentityPublished: (): Promise<PublishedStatus> =>
     invoke("is_identity_published"),
+  identityHealth: (): Promise<IdentityHealth> => invoke("identity_health"),
   maybeRepublishIdentity: (): Promise<MaybeRepublishResult> =>
     invoke("maybe_republish_identity"),
 
@@ -560,6 +561,24 @@ export type PublishedStatus =
   | { status: "published" }
   | { status: "not_published" }
   | { status: "unknown"; reason: string };
+
+// What other people see in DNS for the active identity. `unknown` means
+// the lookup could not run (for example no resolver answered); it says
+// nothing about whether the record is there.
+export type RecordHealth =
+  | { status: "published"; /** Unix seconds, newest record. */ published_at: number }
+  | { status: "not_published" }
+  | { status: "unknown"; reason: string };
+
+export type PrekeyHealth =
+  | { status: "checked"; /** Unix seconds, one per prekey in DNS, expired ones included. */ expiries: number[] }
+  | { status: "unknown"; reason: string };
+
+export interface IdentityHealth {
+  record: RecordHealth;
+  prekeys: PrekeyHealth;
+  record_ttl_seconds: number;
+}
 
 // Outcome of a background re-publish driven by the unlock + 24h
 // heartbeat. `failed` is reported instead of thrown so the heartbeat
