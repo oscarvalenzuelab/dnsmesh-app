@@ -151,3 +151,12 @@ test("public page never uses raw html", async () => {
   );
   assert.ok(!src.includes("{@html"));
 });
+
+test("a clear in the same flush as a load does not cancel the load", async () => {
+  api.wallFeed = async () => [post("a")];
+  const pending = loadWall();
+  clearWall();
+  await pending;
+  assert.deepEqual(get(wallFeed).map((p) => p.id), ["a"]);
+  assert.equal(get(wallPolicy).available, true);
+});

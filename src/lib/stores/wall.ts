@@ -1,5 +1,6 @@
 // The public wall of the node the active identity publishes to.
 
+import { tick } from "svelte";
 import { get, writable } from "svelte/store";
 import { api, errorText, type WallPolicyView, type WallPostView } from "$lib/api";
 import { activeIdentity } from "$lib/stores/identity";
@@ -34,6 +35,9 @@ export function canPost(policy: WallPolicyView | null, text: string): boolean {
 }
 
 export async function loadWall(): Promise<void> {
+  // Snapshot after the flush: a clearWall() from a teardown running in the
+  // same flush as the call that started this load must not cancel it.
+  await tick();
   const start = session;
   const load = ++loads;
   try {

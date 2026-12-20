@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import { activeIdentity } from "$lib/stores/identity";
   import {
     wallFeed,
@@ -19,17 +18,21 @@
   let confirmingDelete = $state<string>("");
   let deleting = $state<string>("");
 
-  onMount(() => {
-    void loadWall();
-  });
-
-  // Reload when the active identity changes (the first run is the mount).
-  let seen: string | undefined;
+  // Reload whenever an identity is unlocked that is not the one last loaded;
+  // locking forgets it, so unlocking the same identity again reloads too.
+  let loadedFor: string | undefined;
   $effect(() => {
     const name = $activeIdentity?.username;
     confirmingDelete = "";
-    if (seen !== undefined && name !== seen && name) void loadWall();
-    seen = name;
+    if (!name) {
+      loadedFor = undefined;
+      return;
+    }
+    if (name !== loadedFor) {
+      loadedFor = name;
+      wallError.set(null);
+      void loadWall();
+    }
   });
 
   async function submit() {
@@ -81,14 +84,16 @@
   {#if !$activeIdentity}
     <p class="muted">Unlock an identity to use the public wall.</p>
   {:else}
-    {#if $wallPolicy && !$wallPolicy.available}
+    {#if !$wallPolicy && !$wallError}
+      <p class="muted small">Loading…</p>
+    {:else if $wallPolicy && !$wallPolicy.available}
       <p class="muted">Your node does not have a public wall yet.</p>
     {:else if $wallPolicy && $wallPolicy.allowed === false}
       <p class="muted">
         Your node does not let you post to the public wall. You can still read
         it.
       </p>
-    {:else}
+    {:else if $wallPolicy}
       <form
         class="composer"
         onsubmit={(e) => {
@@ -98,6 +103,7 @@
       >
         <p class="warn small">Anyone can read this.</p>
         <textarea
+          aria-label="Write a public post"
           rows="3"
           bind:value={draft}
           placeholder="Say something to everyone…"
@@ -106,11 +112,11 @@
         <div class="composer-row">
           <span
             class="small"
-            class:over={$wallPolicy && charCount(draft) > $wallPolicy.max_chars}
+            class:over={charCount(draft) > $wallPolicy.max_chars}
           >
-            {charCount(draft)} / {$wallPolicy?.max_chars ?? "…"}
+            {charCount(draft)} / {$wallPolicy.max_chars}
           </span>
-          {#if $wallPolicy && $wallPolicy.remaining !== null}
+          {#if $wallPolicy.remaining !== null}
             <span class="muted small">{$wallPolicy.remaining} posts left today</span>
           {/if}
           <button
@@ -125,7 +131,7 @@
     {/if}
 
     {#if $wallError}
-      <p class="error small">{$wallError}</p>
+      <p class="error small" role="alert">{$wallError}</p>
     {/if}
 
     {#if $wallFeed.length === 0}
@@ -152,6 +158,11 @@
                     ? "Yes, delete"
                     : "Delete"}
               </button>
+              {#if confirmingDelete === p.id}
+                <button type="button" onclick={() => (confirmingDelete = "")}>
+                  Cancel
+                </button>
+              {/if}
             {/if}
           </li>
         {/each}
