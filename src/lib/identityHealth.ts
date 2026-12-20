@@ -70,6 +70,25 @@ export function identityWarnings(input: WarningInput): IdentityWarning[] {
       action: "recheck",
       button: RECHECK,
     });
+  } else if (record.status === "not_found") {
+    // Nothing in the zone answered, so this may be unpublished or unreachable.
+    const found = "We could not find your identity in DNS.";
+    const down = "If you have, your node or network may be down; try again later.";
+    out.push(
+      publishConfigured
+        ? {
+            tone: "warn",
+            text: `${found} If you have not published it yet, press Publish identity. ${down}`,
+            action: "publish",
+            button: "Publish identity",
+          }
+        : {
+            tone: "warn",
+            text: `${found} This identity has nowhere to publish: press ${SETTINGS} to add a publishing destination.`,
+            action: "settings",
+            button: SETTINGS,
+          },
+    );
   } else if (record.status === "not_published") {
     out.push(fix("alarm", "Nobody can message you yet: your identity is not in DNS.", "publish", "Publish identity"));
   } else {
@@ -100,8 +119,8 @@ export function identityWarnings(input: WarningInput): IdentityWarning[] {
   if (!publishConfigured && out.some((w) => w.action === "settings")) return out;
 
   if (prekeys.status === "unknown") {
-    // The record warning above already says the lookup failed.
-    if (record.status !== "unknown") {
+    // The record warning above already says nothing answered.
+    if (record.status !== "unknown" && record.status !== "not_found") {
       out.push({
         tone: "unknown",
         text: `Could not check your prekeys (${prekeys.reason}). Check your connection, then press ${RECHECK}.`,

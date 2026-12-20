@@ -15,16 +15,24 @@ use dnsmesh_net::DnsRecordReader;
 use crate::error::{CommandError, CommandResult};
 use crate::state::AppState;
 
-/// A name that always has TXT records. The resolver pool answers "absent"
-/// both when the name is absent and when no resolver answered at all, so
-/// when one of our own names comes back empty this lookup tells the two
-/// apart. `doctor` probes the same name.
-const CONTROL_NAME: &str = "google.com";
+/// The resolver pool returns the same empty answer for a name that is absent
+/// and for a query nobody answered (dnsmesh-net `query_txt_record`). So an
+/// empty identity name proves nothing unless another name in the same zone
+/// does answer through the same resolvers. A node that heartbeats publishes
+/// `_dnsmesh-heartbeat.<zone>`; heartbeats are opt-in, so its absence proves
+/// nothing either.
+const HEARTBEAT_PREFIX: &str = "_dnsmesh-heartbeat.";
 
-const NO_ANSWER: &str = "no DNS resolver answered";
+fn heartbeat_name(domain: &str) -> String {
+    format!("{HEARTBEAT_PREFIX}{}", domain.trim_end_matches('.'))
+}
 
-/// State of the identity record. `Unknown` means the lookup could not
-/// run; it says nothing about whether the record is there.
+const NO_ANSWER: &str = "nothing in this zone answered";
+
+/// State of the identity record. `NotPublished` is definite: something else
+/// in the zone answered. `NotFound` means nothing came back and nothing
+/// showed the zone was reachable, so it may be unpublished or unreachable.
+/// `Unknown` means the lookup failed outright.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RecordHealth {
@@ -33,6 +41,7 @@ pub enum RecordHealth {
         published_at: u64,
     },
     NotPublished,
+    NotFound,
     Unknown {
         reason: String,
     },
@@ -92,21 +101,22 @@ pub(crate) async fn check_identity_health(
         reader.query_txt_record(&record_name),
         reader.query_txt_record(&prekey_name),
     );
-    // Only pay for the control lookup when something came back empty.
-    let answered = if matches!(record_txt, Ok(None)) || matches!(prekey_txt, Ok(None)) {
-        matches!(reader.query_txt_record(CONTROL_NAME).await, Ok(Some(_)))
-    } else {
-        true
-    };
+    // The zone answered if any of our names came back, or failing that its
+    // heartbeat. Only pay for the heartbeat lookup when it decides something.
+    let ours_answered = matches!(record_txt, Ok(Some(_))) || matches!(prekey_txt, Ok(Some(_)));
+    let answered = ours_answered
+        || ((matches!(record_txt, Ok(None)) || matches!(prekey_txt, Ok(None)))
+            && matches!(
+                reader.query_txt_record(&heartbeat_name(domain)).await,
+                Ok(Some(_))
+            ));
     let no_answer = || NO_ANSWER.to_string();
 
     let record = match record_txt {
         Err(e) => RecordHealth::Unknown {
             reason: e.to_string(),
         },
-        Ok(None) if !answered => RecordHealth::Unknown {
-            reason: no_answer(),
-        },
+        Ok(None) if !answered => RecordHealth::NotFound,
         Ok(None) => RecordHealth::NotPublished,
         Ok(Some(txts)) => newest_own_record(&txts, username, signing_key)
             .map_or(RecordHealth::NotPublished, |published_at| {
@@ -217,33 +227,61 @@ mod tests {
         assert_eq!(health.record_ttl_seconds, 86_400);
     }
 
+    /// Resolvers pointed only at the user's own node: it answers for its
+    /// own zone, so an absent identity there is definitely unpublished.
     #[tokio::test]
-    async fn absent_names_with_a_working_resolver_are_not_published() {
+    async fn absent_identity_with_the_zone_heartbeat_answering_is_not_published() {
         let me = DmpCrypto::generate();
         let store = InMemoryDnsStore::new();
-        put(&store, CONTROL_NAME, "v=spf1 -all").await;
+        put(
+            &store,
+            &format!("_dnsmesh-heartbeat.{ZONE}"),
+            "v=dmp1;t=heartbeat;d=x",
+        )
+        .await;
         let health = check(&store, &me).await;
         assert_eq!(health.record, RecordHealth::NotPublished);
         assert_eq!(health.prekeys, PrekeyHealth::Checked { expiries: vec![] });
     }
 
-    /// The resolver pool returns "absent" when nobody answered, so without
-    /// the control lookup a dropped network would read as "not published".
+    /// The user's own node is down: public resolvers fail on every name in
+    /// its zone but still answer names elsewhere. That must not read as
+    /// "not published".
     #[tokio::test]
-    async fn absent_names_with_no_answer_anywhere_are_unknown() {
+    async fn names_outside_the_zone_answering_prove_nothing() {
         let me = DmpCrypto::generate();
         let store = InMemoryDnsStore::new();
+        put(&store, "google.com", "v=spf1 -all").await;
+        put(
+            &store,
+            "_dnsmesh-heartbeat.other.example",
+            "v=dmp1;t=heartbeat;d=x",
+        )
+        .await;
         let health = check(&store, &me).await;
-        let unknown = |reason: &str| RecordHealth::Unknown {
-            reason: reason.into(),
-        };
-        assert_eq!(health.record, unknown(NO_ANSWER));
+        assert_eq!(health.record, RecordHealth::NotFound);
         assert_eq!(
             health.prekeys,
             PrekeyHealth::Unknown {
                 reason: NO_ANSWER.into()
             }
         );
+    }
+
+    /// Our own prekeys answering shows the zone is reachable as well as a
+    /// heartbeat would.
+    #[tokio::test]
+    async fn absent_identity_beside_our_prekeys_is_not_published() {
+        let me = DmpCrypto::generate();
+        let store = InMemoryDnsStore::new();
+        put(
+            &store,
+            &prekey_rrset_name(USER, ZONE),
+            &signed_prekey(&me, 1, 10),
+        )
+        .await;
+        let health = check(&store, &me).await;
+        assert_eq!(health.record, RecordHealth::NotPublished);
     }
 
     #[tokio::test]
@@ -308,6 +346,10 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&RecordHealth::NotPublished).unwrap(),
             "{\"status\":\"not_published\"}"
+        );
+        assert_eq!(
+            serde_json::to_string(&RecordHealth::NotFound).unwrap(),
+            "{\"status\":\"not_found\"}"
         );
         assert_eq!(
             serde_json::to_string(&PrekeyHealth::Unknown { reason: "x".into() }).unwrap(),

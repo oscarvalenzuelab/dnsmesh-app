@@ -562,12 +562,14 @@ export type PublishedStatus =
   | { status: "not_published" }
   | { status: "unknown"; reason: string };
 
-// What other people see in DNS for the active identity. `unknown` means
-// the lookup could not run (for example no resolver answered); it says
-// nothing about whether the record is there.
+// What other people see in DNS for the active identity. `not_published` is
+// definite: another name in the zone answered. `not_found` means nothing in
+// the zone answered, so it may be unpublished or unreachable. `unknown`
+// means the lookup failed outright.
 export type RecordHealth =
   | { status: "published"; /** Unix seconds, newest record. */ published_at: number }
   | { status: "not_published" }
+  | { status: "not_found" }
   | { status: "unknown"; reason: string };
 
 export type PrekeyHealth =

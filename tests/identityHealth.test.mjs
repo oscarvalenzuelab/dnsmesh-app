@@ -61,6 +61,36 @@ test("an unpublished identity states the consequence and names the Publish butto
   assert.deepEqual(rest, []);
 });
 
+test("an identity nobody could confirm absent is hedged and offers both ways forward", () => {
+  const reason = "nothing in this zone answered";
+  const ws = warn(health({ status: "not_found" }, { status: "unknown", reason }));
+  assert.equal(ws.length, 1);
+  assert.equal(ws[0].tone, "warn");
+  assert.match(ws[0].text, /^We could not find your identity in DNS\./);
+  assert.match(ws[0].text, /If you have not published it yet, press Publish identity\./);
+  assert.match(ws[0].text, /If you have, your node or network may be down; try again later\.$/);
+  assert.doesNotMatch(ws[0].text, /Nobody can message you/);
+  assert.equal(ws[0].action, "publish");
+  assert.equal(ws[0].button, "Publish identity");
+  // The definite case keeps the definite wording.
+  assert.match(warn(health({ status: "not_published" }))[0].text, /^Nobody can message you yet/);
+});
+
+test("a hedged not-found without a publishing destination points at Settings", () => {
+  const ws = warn(health({ status: "not_found" }, { status: "unknown", reason: "x" }), {
+    publishConfigured: false,
+  });
+  assert.equal(ws.length, 1);
+  assert.equal(ws[0].action, "settings");
+  assert.match(ws[0].text, /^We could not find your identity in DNS\./);
+});
+
+test("a not-found record shows as unknown in the DNS record row, not as absent", async () => {
+  api.identityHealth = async () => health({ status: "not_found" });
+  await refreshPublishedStatus();
+  assert.equal(get(publishedStatus).status, "unknown");
+});
+
 test("without a publishing destination the warning sends the user to Settings", () => {
   const ws = warn(health({ status: "not_published" }, prekeys()), { publishConfigured: false });
   assert.equal(ws.length, 1);
@@ -149,6 +179,7 @@ test("a prekey expiring this very second still counts as live", () => {
 test("every warning sentence names a button to press", () => {
   const cases = [
     health({ status: "not_published" }, prekeys()),
+    health({ status: "not_found" }, { status: "unknown", reason: "x" }),
     health({ status: "unknown", reason: "x" }, { status: "unknown", reason: "x" }),
     health(published(), { status: "unknown", reason: "x" }),
     health(published(TTL + HOUR), prekeys(NOW - HOUR)),

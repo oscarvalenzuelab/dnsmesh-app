@@ -64,10 +64,13 @@ export async function refreshPublishedStatus(): Promise<void> {
   // A check that outlived a lock or a switch describes someone else.
   if (get(activeIdentity)?.username !== who) return;
   identityHealth.set(health);
+  const record = health.record;
   publishedStatus.set(
-    health.record.status === "unknown"
-      ? { status: "unknown", reason: health.record.reason }
-      : { status: health.record.status },
+    record.status === "unknown"
+      ? { status: "unknown", reason: record.reason }
+      : record.status === "not_found"
+        ? { status: "unknown", reason: "not found, and nothing in its zone answered" }
+        : { status: record.status },
   );
 }
 
