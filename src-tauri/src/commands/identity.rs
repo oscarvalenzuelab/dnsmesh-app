@@ -121,6 +121,9 @@ pub struct IdentityInfo {
     pub x25519_public_key_hex: String,
     pub ed25519_signing_public_key_hex: String,
     pub publish_configured: bool,
+    /// When the publishing (TSIG) key stops working, in Unix seconds.
+    /// `None` when there is no key or its expiry was never recorded.
+    pub tsig_expires_at: Option<i64>,
 }
 
 impl IdentityInfo {
@@ -132,6 +135,7 @@ impl IdentityInfo {
             x25519_public_key_hex: active.client.x25519_public_key_hex(),
             ed25519_signing_public_key_hex: active.client.ed25519_signing_public_key_hex(),
             publish_configured: active.publish_configured,
+            tsig_expires_at: active.tsig_expires_at,
         }
     }
 }
@@ -455,6 +459,12 @@ pub async fn init_or_unlock(
         username: username.clone(),
         domain: domain.clone(),
         publish_configured,
+        // Only a key that is actually wired has an expiry worth showing.
+        tsig_expires_at: if publish_configured {
+            cfg.publish.as_ref().and_then(|p| p.tsig_expires_at)
+        } else {
+            None
+        },
         refreshable_reader,
         claim_via: cfg.claim_via.clone().unwrap_or_default(),
     };
@@ -610,6 +620,20 @@ pub struct PublishConfigView {
     pub tsig_key_name: String,
     pub tsig_algorithm: String,
     pub tsig_secret_path: String,
+    pub tsig_expires_at: Option<i64>,
+}
+
+impl From<PublishConfig> for PublishConfigView {
+    fn from(p: PublishConfig) -> Self {
+        Self {
+            zone: p.zone,
+            server: p.server,
+            tsig_key_name: p.tsig_key_name,
+            tsig_algorithm: p.tsig_algorithm,
+            tsig_secret_path: p.tsig_secret_path.to_string_lossy().into_owned(),
+            tsig_expires_at: p.tsig_expires_at,
+        }
+    }
 }
 
 #[tauri::command]
@@ -623,13 +647,7 @@ pub async fn get_identity_config(
         .map_err(CommandError::from)?;
     Ok(IdentityConfigView {
         username,
-        publish: cfg.publish.map(|p| PublishConfigView {
-            zone: p.zone,
-            server: p.server,
-            tsig_key_name: p.tsig_key_name,
-            tsig_algorithm: p.tsig_algorithm,
-            tsig_secret_path: p.tsig_secret_path.to_string_lossy().into_owned(),
-        }),
+        publish: cfg.publish.map(PublishConfigView::from),
         resolvers: cfg.resolvers.unwrap_or_default(),
         claim_via: cfg.claim_via.unwrap_or_default(),
     })
@@ -667,6 +685,10 @@ pub struct PublishConfigInput {
     /// the host materialises it as `<identity-dir>/tsig.key`.
     #[serde(default)]
     pub tsig_secret_base64: Option<String>,
+    /// Expiry the node reported when it minted this key, in Unix
+    /// seconds. Omitted when unknown.
+    #[serde(default)]
+    pub tsig_expires_at: Option<i64>,
 }
 
 fn default_tsig_algo() -> String {
@@ -727,6 +749,7 @@ fn materialise_publish_block(
         tsig_key_name: input.tsig_key_name,
         tsig_algorithm: input.tsig_algorithm,
         tsig_secret_path: final_path,
+        tsig_expires_at: input.tsig_expires_at,
     })
 }
 
@@ -820,13 +843,7 @@ pub async fn update_publish_config(
 
     let view = IdentityConfigView {
         username: username.clone(),
-        publish: cfg.publish.map(|p| PublishConfigView {
-            zone: p.zone,
-            server: p.server,
-            tsig_key_name: p.tsig_key_name,
-            tsig_algorithm: p.tsig_algorithm,
-            tsig_secret_path: p.tsig_secret_path.to_string_lossy().into_owned(),
-        }),
+        publish: cfg.publish.map(PublishConfigView::from),
         resolvers: cfg.resolvers.unwrap_or_default(),
         claim_via: cfg.claim_via.unwrap_or_default(),
     };
@@ -876,7 +893,10 @@ pub enum MaybeRepublishResult {
     Skipped { reason: RepublishSkipReason },
     /// The SDK call returned an error. Stored as a string so the
     /// frontend can log it without re-serializing the SDK's error enum.
-    Failed { reason: String },
+    /// `kind` is the [`CommandError`] kind the same failure would carry
+    /// from `publish_identity`, so the UI can tell a rejected TSIG key
+    /// (`tsig_rejected`) from a network hiccup.
+    Failed { reason: String, kind: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -897,7 +917,7 @@ pub enum RepublishSkipReason {
 /// can fire freely without churn.
 ///
 /// This command never returns `Err`. Background failures surface as
-/// `MaybeRepublishResult::Failed { reason }` so the heartbeat loop can
+/// `MaybeRepublishResult::Failed { reason, kind }` so the heartbeat loop can
 /// log + retry without a blocking modal.
 #[tauri::command]
 pub async fn maybe_republish_identity(
@@ -925,9 +945,13 @@ pub async fn maybe_republish_identity(
     // every heartbeat re-publish keeps DMPv2 capability on the wire.
     match client.publish_identity(true).await {
         Ok(()) => Ok(MaybeRepublishResult::Republished),
-        Err(e) => Ok(MaybeRepublishResult::Failed {
-            reason: e.to_string(),
-        }),
+        Err(e) => {
+            let err = CommandError::from(e);
+            Ok(MaybeRepublishResult::Failed {
+                reason: err.message,
+                kind: err.kind,
+            })
+        }
     }
 }
 
@@ -1109,9 +1133,11 @@ mod tests {
 
         let failed = MaybeRepublishResult::Failed {
             reason: "writer rejected RRset".into(),
+            kind: "tsig_rejected".into(),
         };
         let s = serde_json::to_string(&failed).unwrap();
         assert!(s.contains("\"action\":\"failed\""), "got {s}");
+        assert!(s.contains("\"kind\":\"tsig_rejected\""), "got {s}");
         assert!(
             s.contains("\"reason\":\"writer rejected RRset\""),
             "got {s}"

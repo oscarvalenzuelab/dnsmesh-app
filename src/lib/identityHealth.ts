@@ -8,7 +8,12 @@ import type { IdentityHealth } from "$lib/api";
 /** Warn when the last live prekey expires within this many seconds. */
 export const PREKEY_WARNING_SECONDS = 6 * 60 * 60;
 
-export type WarningAction = "publish" | "refresh_prekeys" | "recheck" | "settings";
+/** Warn when the publishing (TSIG) key expires within this many seconds.
+ * Nodes mint keys for 90 days by default; two weeks leaves room to renew
+ * around a holiday. */
+export const KEY_WARNING_SECONDS = 14 * 24 * 60 * 60;
+
+export type WarningAction = "publish" | "refresh_prekeys" | "recheck" | "settings" | "renew_key";
 
 export interface IdentityWarning {
   /** `alarm`: nobody can reach you. `warn`: reachable, but act soon.
@@ -27,12 +32,19 @@ export interface WarningInput {
   publishConfigured: boolean;
   /** Reason the last background republish failed, if it did. */
   republishError: string | null;
+  /** When the publishing key expires, in Unix seconds; `null` or absent
+   * when the app never recorded it. */
+  keyExpiresAt?: number | null;
+  /** The node refused the publishing key on the last publish attempt. */
+  keyRejected?: boolean;
   /** Unix seconds. */
   now: number;
 }
 
 const SETTINGS = "Open Settings";
 const RECHECK = "Check again";
+const RENEW = "Renew key";
+const CANNOT_PUBLISH = "so the app cannot publish or refresh your identity";
 
 export function describeDuration(seconds: number): string {
   if (seconds < 3600) return "under an hour";
@@ -41,11 +53,50 @@ export function describeDuration(seconds: number): string {
   return `${Math.floor(hours / 24)} days`;
 }
 
+/** The warning about the publishing key itself, if it needs one. Comes
+ * first: while the key is refused, every other fix that publishes fails. */
+function keyWarning(input: WarningInput): IdentityWarning | null {
+  const { publishConfigured, keyExpiresAt, keyRejected, now } = input;
+  if (!publishConfigured) return null;
+  const expired = keyExpiresAt != null && now >= keyExpiresAt;
+  if (expired) {
+    return {
+      tone: "alarm",
+      text: `Your publishing key expired ${describeDuration(now - keyExpiresAt)} ago, ${CANNOT_PUBLISH}. Press ${RENEW}.`,
+      action: "renew_key",
+      button: RENEW,
+    };
+  }
+  if (keyRejected) {
+    return {
+      tone: "alarm",
+      text: `Your node no longer accepts your publishing key, ${CANNOT_PUBLISH}. Press ${RENEW}.`,
+      action: "renew_key",
+      button: RENEW,
+    };
+  }
+  if (keyExpiresAt != null && keyExpiresAt - now <= KEY_WARNING_SECONDS) {
+    return {
+      tone: "warn",
+      text: `Your publishing key expires in ${describeDuration(keyExpiresAt - now)}. Press ${RENEW} to keep publishing.`,
+      action: "renew_key",
+      button: RENEW,
+    };
+  }
+  return null;
+}
+
 export function identityWarnings(input: WarningInput): IdentityWarning[] {
   const { health, publishConfigured, republishError, now } = input;
   if (!health) return [];
   const out: IdentityWarning[] = [];
   const { record, prekeys } = health;
+
+  const key = keyWarning(input);
+  if (key) out.push(key);
+  // A refused key is the reason the background republish failed; saying
+  // so twice would point at two buttons for one problem.
+  const keyBlocksPublishing = key?.tone === "alarm";
 
   // A fix that needs a publishing destination points at Settings instead
   // when this identity has none, since the button itself is disabled.
@@ -105,7 +156,7 @@ export function identityWarnings(input: WarningInput): IdentityWarning[] {
           "Re-publish",
         ),
       );
-    } else if (republishError) {
+    } else if (republishError && !keyBlocksPublishing) {
       out.push(
         fix(
           "warn",

@@ -50,6 +50,8 @@
   let tsigKeyName = $state<string>("");
   let tsigAlgorithm = $state<string>("hmac-sha256");
   let tsigSecretPath = $state<string>("");
+  // Expiry of the key in the form, in Unix seconds; `null` when unknown.
+  let tsigExpiresAt = $state<number | null>(null);
   let resolversText = $state<string>("");
   let claimViaText = $state<string>("");
 
@@ -139,12 +141,14 @@
       tsigKeyName = cfg.publish.tsig_key_name;
       tsigAlgorithm = cfg.publish.tsig_algorithm;
       tsigSecretPath = cfg.publish.tsig_secret_path;
+      tsigExpiresAt = cfg.publish.tsig_expires_at;
     } else {
       zone = "";
       server = "";
       tsigKeyName = "";
       tsigAlgorithm = "hmac-sha256";
       tsigSecretPath = "";
+      tsigExpiresAt = null;
     }
     // Hydrating the form is "trust on-disk truth"; drop any pending
     // in-memory secret so a reload after a successful save can't
@@ -257,7 +261,10 @@
       // Stash the base64 secret on the form via a hidden field so
       // `save()` can forward it to the host as `tsig_secret_base64`.
       pendingSecretBase64 = result.secret_base64;
-      tsigSecretPath = "(will be written to <identity>/tsig.key on Save)";
+      tsigExpiresAt = result.expires_at;
+      // The secret goes to the system keychain (a sealed file on Android),
+      // not to a plaintext tsig.key.
+      tsigSecretPath = "(stored securely on Save)";
       registerSuccess = `REGISTERED with ${topDiscovered.endpoint}. TSIG key ${result.key_name} ready. Click Save to materialise.`;
       registerPassphrase = "";
       showRegisterForm = false;
@@ -360,6 +367,7 @@
               tsig_key_name: tsigKeyName.trim(),
               tsig_algorithm: tsigAlgorithm.trim(),
               tsig_secret_base64: pendingSecretBase64,
+              tsig_expires_at: tsigExpiresAt,
             }
           : {
               zone: zone.trim(),
@@ -367,6 +375,9 @@
               tsig_key_name: tsigKeyName.trim(),
               tsig_algorithm: tsigAlgorithm.trim(),
               tsig_secret_path: tsigSecretPath.trim(),
+              // A key typed in by hand is a different key; its expiry is unknown.
+              tsig_expires_at:
+                tsigKeyName.trim() === (cfg?.publish?.tsig_key_name ?? "") ? tsigExpiresAt : null,
             }
         : null;
       const claimVia = claimViaText
@@ -483,6 +494,9 @@
             with <code>{server || topDiscovered.endpoint}</code>
             {#if cfg?.publish}
               · key <code>{cfg.publish.tsig_key_name}</code>
+              {#if cfg.publish.tsig_expires_at}
+                · expires {new Date(cfg.publish.tsig_expires_at * 1000).toLocaleDateString()}
+              {/if}
             {/if}
           </p>
           <button

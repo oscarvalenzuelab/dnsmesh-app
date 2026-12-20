@@ -8,6 +8,8 @@
   import {
     activeIdentity,
     identityHealth,
+    keyRejected,
+    notePublishOutcome,
     refreshPublishedStatus,
     republishError,
   } from "$lib/stores/identity";
@@ -27,6 +29,8 @@
           health: $identityHealth,
           publishConfigured: $activeIdentity.publish_configured,
           republishError: $republishError,
+          keyExpiresAt: $activeIdentity.tsig_expires_at,
+          keyRejected: $keyRejected,
           now,
         })
       : [],
@@ -40,6 +44,12 @@
       void goto("/settings");
       return;
     }
+    // Renewing signs a challenge with the passphrase, which only the
+    // Identities page asks for.
+    if (w.action === "renew_key") {
+      void goto("/identities?renew=1");
+      return;
+    }
     busy = true;
     failure = "";
     try {
@@ -50,8 +60,10 @@
         // Same defaults as the Refresh prekeys form: 50 keys, 24 hours.
         await api.refreshPrekeys({ count: 50, ttl_seconds: 86400 });
       }
+      notePublishOutcome(null);
       await refreshPublishedStatus();
     } catch (err) {
+      notePublishOutcome(err);
       failure = `${w.button} failed: ${errorText(err)}`;
     } finally {
       busy = false;
@@ -65,7 +77,7 @@
       <div class="identity-warning {w.tone}">
         <span>{w.text}</span>
         <button class:primary={w.tone !== "unknown"} disabled={busy} onclick={() => act(w)}>
-          {busy && w.action !== "settings" ? "Working…" : w.button}
+          {busy && w.action !== "settings" && w.action !== "renew_key" ? "Working…" : w.button}
         </button>
         {#if w.secondary}
           {@const second = w.secondary}

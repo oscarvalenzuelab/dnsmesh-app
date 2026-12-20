@@ -40,6 +40,12 @@ export function errorText(err: unknown): string {
   return String(err);
 }
 
+/** The node refused the identity's publishing (TSIG) key: most likely
+ * expired or revoked, fixed by renewing it. */
+export function isTsigRejected(err: unknown): boolean {
+  return isCommandError(err) && err.kind === "tsig_rejected";
+}
+
 export function isCommandError(value: unknown): value is CommandError {
   return (
     typeof value === "object" &&
@@ -58,6 +64,9 @@ export interface IdentityInfo {
   x25519_public_key_hex: string;
   ed25519_signing_public_key_hex: string;
   publish_configured: boolean;
+  /** When the publishing (TSIG) key stops working, in Unix seconds.
+   * `null` when there is no key or its expiry was never recorded. */
+  tsig_expires_at: number | null;
 }
 
 export interface IdentitySummary {
@@ -112,6 +121,7 @@ export interface PublishConfigView {
   tsig_key_name: string;
   tsig_algorithm: string;
   tsig_secret_path: string;
+  tsig_expires_at: number | null;
 }
 
 export interface IdentityConfigView {
@@ -140,6 +150,8 @@ export interface UpdatePublishArgs {
      */
     tsig_secret_path?: string;
     tsig_secret_base64?: string | null;
+    /** Expiry the node reported for this key, in Unix seconds. */
+    tsig_expires_at?: number | null;
   } | null;
   resolvers?: string[] | null;
   /**
@@ -593,7 +605,7 @@ export interface IdentityHealth {
 export type MaybeRepublishResult =
   | { action: "republished" }
   | { action: "skipped"; reason: "not_initialized" | "no_publish_config" }
-  | { action: "failed"; reason: string };
+  | { action: "failed"; reason: string; kind: string };
 
 // --- Import / backup -----------------------------------------------------
 

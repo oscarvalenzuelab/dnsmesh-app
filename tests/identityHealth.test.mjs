@@ -11,7 +11,7 @@ const server = await createServer({
 });
 after(() => server.close());
 const { api } = await server.ssrLoadModule("/src/lib/api.ts");
-const { identityWarnings, PREKEY_WARNING_SECONDS } = await server.ssrLoadModule(
+const { identityWarnings, PREKEY_WARNING_SECONDS, KEY_WARNING_SECONDS } = await server.ssrLoadModule(
   "/src/lib/identityHealth.ts",
 );
 const {
@@ -19,7 +19,9 @@ const {
   publishedStatus,
   identityHealth,
   republishError,
+  keyRejected,
   noteRepublish,
+  notePublishOutcome,
   refreshPublishedStatus,
   refreshActiveIdentity,
 } = await server.ssrLoadModule("/src/lib/stores/identity.ts");
@@ -201,6 +203,7 @@ beforeEach(() => {
   publishedStatus.set(null);
   identityHealth.set(null);
   republishError.set(null);
+  keyRejected.set(false);
 });
 
 test("refreshing stores the health and derives the DNS-record status from it", async () => {
@@ -271,4 +274,91 @@ test("re-reading the same identity keeps its republish error", async () => {
   api.getIdentityInfo = async () => ({ username: "alice", publish_configured: true });
   await refreshActiveIdentity();
   assert.equal(get(republishError), "timeout");
+});
+
+// --- Publishing (TSIG) key -------------------------------------------------
+
+const DAY = 24 * HOUR;
+
+test("a key far from expiry says nothing; one inside the window warns with Renew key", () => {
+  assert.deepEqual(warn(health(published()), { keyExpiresAt: NOW + KEY_WARNING_SECONDS + HOUR }), []);
+  const [w, ...rest] = warn(health(published()), { keyExpiresAt: NOW + 3 * DAY });
+  assert.deepEqual(rest, []);
+  assert.equal(w.tone, "warn");
+  assert.equal(w.text, "Your publishing key expires in 3 days. Press Renew key to keep publishing.");
+  assert.equal(w.action, "renew_key");
+  assert.equal(w.button, "Renew key");
+});
+
+test("an expired key is an alarm that names Renew key, and comes first", () => {
+  const [w, ...rest] = warn(health({ status: "not_published" }), { keyExpiresAt: NOW - 52 * DAY });
+  assert.equal(w.tone, "alarm");
+  assert.match(w.text, /^Your publishing key expired 52 days ago, so the app cannot publish/);
+  assert.match(w.text, /Press Renew key\.$/);
+  assert.equal(w.action, "renew_key");
+  // The record warning still says what is wrong with the record.
+  assert.deepEqual(rest.map((x) => x.action), ["publish"]);
+});
+
+test("a key the node refused warns even when its expiry was never recorded", () => {
+  assert.deepEqual(warn(health(published()), { keyExpiresAt: null }), []);
+  const [w] = warn(health(published()), { keyExpiresAt: null, keyRejected: true });
+  assert.equal(w.tone, "alarm");
+  assert.match(w.text, /^Your node no longer accepts your publishing key/);
+  assert.equal(w.action, "renew_key");
+});
+
+test("a refused key replaces the republish failure it caused instead of adding to it", () => {
+  const reason = "node rejected the DNS UPDATE";
+  assert.deepEqual(
+    warn(health(published()), { republishError: reason }).map((w) => w.button),
+    ["Re-publish"],
+  );
+  assert.deepEqual(
+    warn(health(published()), { republishError: reason, keyRejected: true }).map((w) => w.button),
+    ["Renew key"],
+  );
+  // A key that is only close to expiry still works, so the failure stays.
+  assert.deepEqual(
+    warn(health(published()), { republishError: reason, keyExpiresAt: NOW + DAY }).map((w) => w.button),
+    ["Renew key", "Re-publish"],
+  );
+});
+
+test("without a publishing destination there is no key to renew", () => {
+  const warnings = warn(health({ status: "not_published" }), {
+    publishConfigured: false,
+    keyExpiresAt: NOW - DAY,
+    keyRejected: true,
+  });
+  assert.deepEqual(warnings.map((w) => w.action), ["settings"]);
+});
+
+test("a background republish refused for the key marks the key; a success clears it", () => {
+  noteRepublish({ action: "failed", reason: "timeout", kind: "io" }, "alice");
+  assert.equal(get(keyRejected), false);
+  noteRepublish({ action: "failed", reason: "refused", kind: "tsig_rejected" }, "alice");
+  assert.equal(get(keyRejected), true);
+  noteRepublish({ action: "republished" }, "alice");
+  assert.equal(get(keyRejected), false);
+});
+
+test("a foreground publish marks the key only when the node refused the key", () => {
+  notePublishOutcome({ kind: "net", message: "no answer" });
+  assert.equal(get(keyRejected), false);
+  notePublishOutcome({ kind: "tsig_rejected", message: "refused" });
+  assert.equal(get(keyRejected), true);
+  // An unrelated failure afterwards says nothing new about the key.
+  notePublishOutcome({ kind: "net", message: "no answer" });
+  assert.equal(get(keyRejected), true);
+  notePublishOutcome(null);
+  assert.equal(get(keyRejected), false);
+});
+
+test("switching identity forgets that the previous identity's key was refused", async () => {
+  keyRejected.set(true);
+  api.identityHealth = async () => health(published());
+  api.getIdentityInfo = async () => ({ username: "bob", publish_configured: true });
+  await refreshActiveIdentity();
+  assert.equal(get(keyRejected), false);
 });

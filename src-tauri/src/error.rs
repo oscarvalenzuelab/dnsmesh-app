@@ -16,7 +16,8 @@ pub struct CommandError {
     /// `not_initialized`, `publish_unconfigured`, `invalid_config`,
     /// `contact_not_found`, `no_record_found`, `verify_failed`,
     /// `publish_failed`, `wrong_passphrase`, `verifier_unpinned`,
-    /// `legacy_plaintext_db`, `io`, `net`, `config`, `internal`, `sdk`.
+    /// `legacy_plaintext_db`, `tsig_rejected`, `io`, `net`, `config`,
+    /// `internal`, `sdk`.
     pub kind: String,
     /// Human-readable message. Safe to render verbatim.
     pub message: String,
@@ -63,11 +64,62 @@ impl std::fmt::Display for CommandError {
 
 impl std::error::Error for CommandError {}
 
+/// Whether the RCODE text of a refused DNS UPDATE means the node did not
+/// accept the TSIG key.
+///
+/// A node that does not know the key (never registered, expired, revoked)
+/// answers NOTAUTH or BADKEY and cannot sign that answer, so the SDK gets
+/// an unsigned reply it must reject as "missing tsig from response that
+/// must be authenticated". BADSIG means the secret does not match. BADTIME
+/// is left out on purpose: that is the clock, and renewing the key would
+/// not fix it.
+pub(crate) fn tsig_key_rejected(rcode: &str) -> bool {
+    let rcode = rcode.to_ascii_lowercase();
+    if rcode.starts_with("unusable reply") {
+        return rcode.contains("tsig");
+    }
+    // hickory's names for NOTAUTH, BADKEY and BADSIG.
+    ["not authorized", "key not recognized", "tsig failure"]
+        .iter()
+        .any(|name| rcode == *name)
+}
+
+/// `tsig_rejected` for a DNS UPDATE the node refused because of the key,
+/// `None` for anything else. The sentence names the fix; the server's own
+/// words stay at the end and in `details` for a bug report.
+fn tsig_rejection(err: &dnsmesh_net::NetError) -> Option<CommandError> {
+    let dnsmesh_net::NetError::UpdateRejected {
+        name,
+        server,
+        rcode,
+    } = err
+    else {
+        return None;
+    };
+    if !tsig_key_rejected(rcode) {
+        return None;
+    }
+    Some(CommandError::with_details(
+        "tsig_rejected",
+        format!(
+            "{server} did not accept this identity's publishing key. It has most \
+             likely expired or been revoked: renew the key, then publish again. \
+             (The server answered: {rcode})"
+        ),
+        json!({ "server": server, "name": name, "rcode": rcode }),
+    ))
+}
+
 impl From<dnsmesh_client::ClientError> for CommandError {
     fn from(err: dnsmesh_client::ClientError) -> Self {
         // Mirror the variant set in `dnsmesh_ffi::FfiError` so Tauri
         // and UniFFI consumers can share the same switch logic.
         use dnsmesh_client::ClientError as CE;
+        if let CE::Net(net) = &err
+            && let Some(rejected) = tsig_rejection(net)
+        {
+            return rejected;
+        }
         let message = err.to_string();
         match err {
             CE::InvalidConfig(msg) => Self::new("invalid_config", msg),
@@ -151,9 +203,81 @@ impl From<serde_yaml::Error> for CommandError {
 
 impl From<dnsmesh_net::NetError> for CommandError {
     fn from(err: dnsmesh_net::NetError) -> Self {
-        Self::new("net", err.to_string())
+        tsig_rejection(&err).unwrap_or_else(|| Self::new("net", err.to_string()))
     }
 }
 
 /// Convenience alias used by every command.
 pub type CommandResult<T> = Result<T, CommandError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dnsmesh_net::NetError;
+
+    fn rejected(rcode: &str) -> NetError {
+        NetError::UpdateRejected {
+            name: "id-72be077335bba5cc.dmp.example.com".into(),
+            server: "192.0.2.1:53".into(),
+            rcode: rcode.into(),
+        }
+    }
+
+    /// The reply a node sends for a key it no longer knows, as the SDK
+    /// reports it. Taken from a real failed publish.
+    const UNSIGNED_REPLY: &str = "unusable reply over TCP: protocol error: proto error: \
+                                  missing tsig from response that must be authenticated";
+
+    #[test]
+    fn key_refusals_are_tsig_rejected() {
+        for rcode in [
+            UNSIGNED_REPLY,
+            "unusable reply over UDP: proto error: missing tsig from response that must be authenticated",
+            "Not authorized",
+            "Key not recognized",
+            "TSIG Failure",
+        ] {
+            let err = CommandError::from(rejected(rcode));
+            assert_eq!(err.kind, "tsig_rejected", "{rcode}");
+            assert!(err.message.contains("renew the key"), "{}", err.message);
+            assert!(
+                err.message.contains(rcode),
+                "server words kept: {}",
+                err.message
+            );
+            assert_eq!(err.details.as_ref().unwrap()["rcode"], rcode);
+        }
+    }
+
+    #[test]
+    fn other_refusals_stay_as_they_were() {
+        // Clock skew, scope and transport problems are not fixed by a new key.
+        for rcode in [
+            "Signature out of time window",
+            "Query Refused",
+            "Name not in zone",
+            "Server Failure",
+            "unusable reply over UDP: io error: connection reset",
+        ] {
+            assert!(!tsig_key_rejected(rcode), "{rcode}");
+            assert_eq!(CommandError::from(rejected(rcode)).kind, "net", "{rcode}");
+        }
+        let silent = NetError::UpdateNoResponse {
+            name: "n".into(),
+            server: "s".into(),
+            tried: "UDP: no response after 5s".into(),
+        };
+        assert_eq!(CommandError::from(silent).kind, "net");
+    }
+
+    #[test]
+    fn client_errors_carry_the_key_refusal_through() {
+        let err = CommandError::from(dnsmesh_client::ClientError::Net(rejected(UNSIGNED_REPLY)));
+        assert_eq!(err.kind, "tsig_rejected");
+        let other = CommandError::from(dnsmesh_client::ClientError::Net(rejected("Query Refused")));
+        assert_eq!(
+            other.kind, "io",
+            "unrelated network errors keep their old kind"
+        );
+    }
+}

@@ -162,6 +162,11 @@ pub struct PublishConfig {
     /// Path to a file holding the TSIG secret. Accepts `base64:`,
     /// `hex:` prefixes or raw bytes.
     pub tsig_secret_path: PathBuf,
+    /// When the node said this TSIG key stops working, in Unix seconds.
+    /// `None` for keys registered before the app kept this, keys typed in
+    /// by hand, and nodes that do not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tsig_expires_at: Option<i64>,
 }
 
 fn default_tsig_algorithm() -> String {
@@ -221,6 +226,9 @@ pub struct ActiveClient {
     pub username: String,
     pub domain: String,
     pub publish_configured: bool,
+    /// Expiry of the TSIG key behind `publish_configured`, if known.
+    /// Snapshotted at unlock, like `claim_via`.
+    pub tsig_expires_at: Option<i64>,
     pub refreshable_reader: Arc<RefreshableReader>,
     /// Configured claim-via provider zones for cross-zone first-
     /// contact. Empty when the identity hasn't opted into a
@@ -508,6 +516,7 @@ mod tests {
                 tsig_key_name: "dmp-publish".into(),
                 tsig_algorithm: "hmac-sha256".into(),
                 tsig_secret_path: PathBuf::from("tsig.key"),
+                tsig_expires_at: Some(1_900_000_000),
             }),
             kdf_salt_base64: None,
             verifier_spk_hex: Some("ab".repeat(32)),
@@ -516,13 +525,33 @@ mod tests {
         state.save_identity_config("alice", &cfg).unwrap();
         let loaded = state.load_identity_config("alice").unwrap();
         assert_eq!(loaded.resolvers.as_ref().unwrap().len(), 1);
-        assert!(loaded.publish.is_some());
+        assert_eq!(
+            loaded.publish.as_ref().and_then(|p| p.tsig_expires_at),
+            Some(1_900_000_000),
+            "the TSIG key expiry must round-trip through yaml",
+        );
         assert_eq!(loaded.verifier_spk_hex, Some("ab".repeat(32)));
         assert_eq!(
             loaded.claim_via.as_deref(),
             Some(&["claims.example.com".to_string()][..]),
             "claim_via must round-trip through yaml",
         );
+    }
+
+    /// Configs written before the expiry was kept have no such field.
+    /// They must still load, with the expiry unknown rather than an error.
+    #[test]
+    fn publish_block_without_expiry_loads_as_unknown() {
+        let yaml = "zone: dmp.example.com\n\
+                    server: 192.0.2.1:53\n\
+                    tsig_key_name: dmp-publish\n\
+                    tsig_algorithm: hmac-sha256\n\
+                    tsig_secret_path: tsig.key\n";
+        let publish: PublishConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(publish.tsig_expires_at, None);
+        // And an unknown expiry is left out on save, not written as null.
+        let written = serde_yaml::to_string(&publish).unwrap();
+        assert!(!written.contains("tsig_expires_at"), "{written}");
     }
 
     #[test]

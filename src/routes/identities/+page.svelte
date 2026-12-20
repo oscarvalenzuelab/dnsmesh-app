@@ -4,17 +4,22 @@
   import { goto } from "$app/navigation";
   import {
     activeIdentity,
+    keyRejected,
+    notePublishOutcome,
     publishedStatus,
     refreshActiveIdentity,
     refreshPublishedStatus,
     republishError,
   } from "$lib/stores/identity";
+  import { describeDuration } from "$lib/identityHealth";
+  import { renewPublishingKey } from "$lib/renewKey";
   import { clearInbox } from "$lib/stores/inbox";
   import { clearSent } from "$lib/stores/sent";
   import { contacts } from "$lib/stores/contacts";
   import {
     api,
     isCommandError,
+    isTsigRejected,
     type DiscoveredNode,
     type IdentitySummary,
     type KnownNodeStatus,
@@ -610,9 +615,11 @@
       } else {
         info = "PUBLISHED.";
       }
+      notePublishOutcome(null);
       void refreshPublishedStatus();
     } catch (err) {
       stagePublish = "failed";
+      notePublishFailure(err);
       publishError = formatPublishError(err);
     } finally {
       busy = false;
@@ -723,6 +730,68 @@
     return isCommandError(err) ? err.message : String(err);
   }
 
+  // Renew key: the passphrase signs the node's registration challenge.
+  // Opened by the button, by `?renew=1` from the warnings banner, and by
+  // a publish the node refused because of the key.
+  let showRenew = $state<boolean>(false);
+  let renewPassphrase = $state<string>("");
+
+  $effect(() => {
+    if (page.url.searchParams.get("renew") === "1") {
+      showRenew = true;
+      void goto("/identities", { replaceState: true });
+    }
+  });
+
+  // The key's expiry moves with the clock, like the warnings banner.
+  let now = $state(Math.floor(Date.now() / 1000));
+  onMount(() => {
+    const tick = setInterval(() => (now = Math.floor(Date.now() / 1000)), 60_000);
+    return () => clearInterval(tick);
+  });
+
+  function formatDate(unixSeconds: number): string {
+    return new Date(unixSeconds * 1000).toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+  }
+
+  async function renewKey() {
+    error = "";
+    info = "";
+    if (!$activeIdentity) return;
+    if (!renewPassphrase) {
+      error = "Passphrase required to sign the node's challenge.";
+      return;
+    }
+    busy = true;
+    try {
+      const result = await renewPublishingKey($activeIdentity, renewPassphrase);
+      notePublishOutcome(null);
+      republishError.set(null);
+      showRenew = false;
+      const until = result.expiresAt ? ` It is valid until ${formatDate(result.expiresAt)}.` : "";
+      info = `KEY RENEWED with ${result.endpoint} and identity published.${until}`;
+      await refreshActiveIdentity();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+      // A failed save or unlock may have dropped the unlocked client.
+      await refreshActiveIdentity();
+    } finally {
+      renewPassphrase = "";
+      busy = false;
+    }
+  }
+
+  // A publish the node refused because of the key: say so, and open the
+  // form that fixes it.
+  function notePublishFailure(err: unknown) {
+    notePublishOutcome(err);
+    if (isTsigRejected(err)) showRenew = true;
+  }
+
   async function publishIdentity() {
     error = "";
     info = "";
@@ -730,9 +799,11 @@
     try {
       await api.publishIdentity();
       republishError.set(null);
+      notePublishOutcome(null);
       info = "PUBLISHED.";
       void refreshPublishedStatus();
     } catch (err) {
+      notePublishFailure(err);
       error = formatPublishError(err);
     } finally {
       busy = false;
@@ -749,8 +820,10 @@
         ttl_seconds: prekeyTtl,
       });
       info = `Published ${result.published} prekey(s).`;
+      notePublishOutcome(null);
       void refreshPublishedStatus();
     } catch (err) {
+      notePublishFailure(err);
       error = formatPublishError(err);
     } finally {
       busy = false;
@@ -840,6 +913,23 @@
             {/if}
           </td>
         </tr>
+        {#if $activeIdentity.publish_configured}
+          {@const expiresAt = $activeIdentity.tsig_expires_at}
+          <tr>
+            <th>Publishing key</th>
+            <td>
+              {#if $keyRejected}
+                <span class="warn">Refused by the node</span>
+              {:else if expiresAt == null}
+                <span class="muted">Expiry unknown</span>
+              {:else if now >= expiresAt}
+                <span class="warn">Expired {describeDuration(now - expiresAt)} ago</span>
+              {:else}
+                <span>Expires {formatDate(expiresAt)} (in {describeDuration(expiresAt - now)})</span>
+              {/if}
+            </td>
+          </tr>
+        {/if}
         <tr>
           <th>DNS record</th>
           <td>
@@ -873,8 +963,43 @@
           onclick={publishIdentity}>Publish identity</button
         >
       {/if}
+      {#if $activeIdentity.publish_configured}
+        <button disabled={busy} onclick={() => (showRenew = !showRenew)}>Renew key</button>
+      {/if}
       <button class="danger" disabled={busy} onclick={lock}>Lock active</button>
     </div>
+
+    {#if showRenew && $activeIdentity.publish_configured}
+      <form
+        class="inline-form"
+        onsubmit={(e) => {
+          e.preventDefault();
+          renewKey();
+        }}
+      >
+        <p class="muted full-row">
+          Registers a new publishing key with your node, saves it, and
+          publishes your identity with it. Your passphrase signs the request.
+        </p>
+        <label class="span-2">
+          <span>Passphrase</span>
+          <input type="password" autocomplete="current-password" bind:value={renewPassphrase} />
+        </label>
+        <div class="form-buttons">
+          <button type="submit" class="primary" disabled={busy || !renewPassphrase}>
+            {busy ? "Working…" : "Renew and publish"}
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onclick={() => {
+              showRenew = false;
+              renewPassphrase = "";
+            }}>Cancel</button
+          >
+        </div>
+      </form>
+    {/if}
 
     <h3>Refresh prekeys</h3>
     <form
@@ -1615,6 +1740,17 @@
   }
   .inline-form button {
     height: 32px;
+  }
+  .inline-form .full-row {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .inline-form .span-2 {
+    grid-column: span 2;
+  }
+  .form-buttons {
+    display: flex;
+    gap: 0.4rem;
   }
   .small {
     font-size: 12px;

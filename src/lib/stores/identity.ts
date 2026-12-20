@@ -4,6 +4,7 @@ import { get, writable } from "svelte/store";
 import {
   api,
   errorText,
+  isTsigRejected,
   type IdentityHealth,
   type IdentityInfo,
   type MaybeRepublishResult,
@@ -23,10 +24,23 @@ export const identityHealth = writable<IdentityHealth | null>(null);
 // Reason the last background republish failed; cleared when one succeeds.
 export const republishError = writable<string | null>(null);
 
+// The node refused the active identity's publishing (TSIG) key on the last
+// publish attempt, foreground or background. Cleared by the next publish
+// that gets through, and by renewing the key.
+export const keyRejected = writable<boolean>(false);
+
 export function clearIdentityHealth(): void {
   publishedStatus.set(null);
   identityHealth.set(null);
   republishError.set(null);
+  keyRejected.set(false);
+}
+
+/** Record how a foreground publish ended: `null` for success, else the
+ * error it threw. Only a key refusal or a success changes anything. */
+export function notePublishOutcome(err: unknown): void {
+  if (err === null) keyRejected.set(false);
+  else if (isTsigRejected(err)) keyRejected.set(true);
 }
 
 export async function refreshActiveIdentity(): Promise<void> {
@@ -78,6 +92,11 @@ export async function refreshPublishedStatus(): Promise<void> {
  * a result for anyone else is dropped. */
 export function noteRepublish(result: MaybeRepublishResult, username: string | undefined): void {
   if (get(activeIdentity)?.username !== username) return;
-  if (result.action === "republished") republishError.set(null);
-  else if (result.action === "failed") republishError.set(result.reason);
+  if (result.action === "republished") {
+    republishError.set(null);
+    keyRejected.set(false);
+  } else if (result.action === "failed") {
+    republishError.set(result.reason);
+    if (result.kind === "tsig_rejected") keyRejected.set(true);
+  }
 }

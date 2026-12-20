@@ -121,6 +121,7 @@ fn rewrite_publish(cli: CliPublishConfig, dest_tsig: PathBuf) -> PublishConfig {
         tsig_key_name: cli.tsig_key_name,
         tsig_algorithm: cli.tsig_algorithm,
         tsig_secret_path: dest_tsig,
+        tsig_expires_at: None,
     }
 }
 
