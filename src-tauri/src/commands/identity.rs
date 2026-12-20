@@ -676,42 +676,15 @@ pub struct PublishConfigInput {
     pub endpoint: Option<String>,
 }
 
-/// An endpoint as saved: trimmed, no trailing `/`, `http(s)://` only.
-/// Blank is `None`.
+/// An endpoint as saved: checked by the same rule the wall applies before
+/// use ([`crate::commands::wall::parse_endpoint`]). Blank is `None`.
 fn clean_endpoint(endpoint: Option<&str>) -> Result<Option<String>, CommandError> {
-    // Slashes are trimmed only after the scheme is split off, so a bare
-    // `https://` is reported as having no host.
     let Some(e) = endpoint.map(str::trim).filter(|e| !e.is_empty()) else {
         return Ok(None);
     };
-    let Some(rest) = e
-        .strip_prefix("https://")
-        .or_else(|| e.strip_prefix("http://"))
-    else {
-        return Err(CommandError::new(
-            "validation",
-            "publish.endpoint must start with http:// or https://",
-        ));
-    };
-    // The URL parser skips extra slashes after a special scheme, so it would
-    // read `https:///evil` as host `evil`; the host must follow `//` directly.
-    let no_host = || CommandError::new("validation", "publish.endpoint must name a host");
-    if rest.starts_with('/') {
-        return Err(no_host());
-    }
-    if reqwest::Url::parse(e)
-        .ok()
-        .is_none_or(|u| u.host_str().is_none_or(str::is_empty))
-    {
-        return Err(no_host());
-    }
-    if rest.contains(['?', '#']) {
-        return Err(CommandError::new(
-            "validation",
-            "publish.endpoint must not carry a query or fragment",
-        ));
-    }
-    Ok(Some(e.trim_end_matches('/').to_string()))
+    crate::commands::wall::parse_endpoint(e)
+        .map(Some)
+        .map_err(|why| CommandError::new("validation", format!("publish.endpoint {why}")))
 }
 
 /// A save that names no endpoint keeps the one already saved, as long as
@@ -1069,6 +1042,8 @@ mod tests {
         for bad in [
             "https://node.example.com/?x=1",
             "https://node.example.com#frag",
+            "https://\\evil.example",
+            "https://user@host.example",
         ] {
             assert_eq!(
                 clean_endpoint(Some(bad)).unwrap_err().kind,

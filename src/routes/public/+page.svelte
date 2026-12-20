@@ -4,6 +4,9 @@
     wallFeed,
     wallPolicy,
     wallError,
+    wallEmpty,
+    wallDraft,
+    wallConfirming,
     loadWall,
     postToWall,
     deleteFromWall,
@@ -11,11 +14,10 @@
     canPost,
   } from "$lib/stores/wall";
 
-  let draft = $state<string>("");
+  // The draft and the post id whose Delete was clicked once (a second click
+  // deletes; `window.confirm` answers "no" unasked in the Tauri webview) live
+  // in the store, which drops them on every identity switch or lock.
   let posting = $state<boolean>(false);
-  // Post id whose Delete button was clicked once. A second click deletes.
-  // `window.confirm` answers "no" without asking in the Tauri webview.
-  let confirmingDelete = $state<string>("");
   let deleting = $state<string>("");
 
   // Reload whenever an identity is unlocked that is not the one last loaded;
@@ -23,7 +25,6 @@
   let loadedFor: string | undefined;
   $effect(() => {
     const name = $activeIdentity?.username;
-    confirmingDelete = "";
     if (!name) {
       loadedFor = undefined;
       return;
@@ -36,21 +37,21 @@
   });
 
   async function submit() {
-    if (posting || !canPost($wallPolicy, draft)) return;
+    if (posting || !canPost($wallPolicy, $wallDraft)) return;
     posting = true;
     try {
-      if (await postToWall(draft)) draft = "";
+      if (await postToWall($wallDraft)) wallDraft.set("");
     } finally {
       posting = false;
     }
   }
 
   async function remove(id: string) {
-    if (confirmingDelete !== id) {
-      confirmingDelete = id;
+    if ($wallConfirming !== id) {
+      wallConfirming.set(id);
       return;
     }
-    confirmingDelete = "";
+    wallConfirming.set("");
     deleting = id;
     try {
       await deleteFromWall(id);
@@ -105,16 +106,16 @@
         <textarea
           aria-label="Write a public post"
           rows="3"
-          bind:value={draft}
+          bind:value={$wallDraft}
           placeholder="Say something to everyone…"
           disabled={posting}
         ></textarea>
         <div class="composer-row">
           <span
             class="small"
-            class:over={charCount(draft) > $wallPolicy.max_chars}
+            class:over={charCount($wallDraft) > $wallPolicy.max_chars}
           >
-            {charCount(draft)} / {$wallPolicy.max_chars}
+            {charCount($wallDraft)} / {$wallPolicy.max_chars}
           </span>
           {#if $wallPolicy.remaining !== null}
             <span class="muted small">{$wallPolicy.remaining} posts left today</span>
@@ -122,7 +123,7 @@
           <button
             type="submit"
             class="primary"
-            disabled={posting || !canPost($wallPolicy, draft)}
+            disabled={posting || !canPost($wallPolicy, $wallDraft)}
           >
             {posting ? "Posting…" : "Post"}
           </button>
@@ -134,11 +135,11 @@
       <p class="error small" role="alert">{$wallError}</p>
     {/if}
 
-    {#if $wallFeed.length === 0}
+    {#if $wallEmpty}
       <p class="muted small">Nothing on the wall yet.</p>
-    {:else}
+    {:else if $wallFeed.length > 0}
       <ul class="feed">
-        {#each $wallFeed as p (p.id)}
+        {#each $wallFeed as p (`${p.author}/${p.id}`)}
           <li class="post">
             <div class="post-head">
               <span class="author">{p.author}</span>
@@ -154,12 +155,12 @@
               >
                 {deleting === p.id
                   ? "Deleting…"
-                  : confirmingDelete === p.id
+                  : $wallConfirming === p.id
                     ? "Yes, delete"
                     : "Delete"}
               </button>
-              {#if confirmingDelete === p.id}
-                <button type="button" onclick={() => (confirmingDelete = "")}>
+              {#if $wallConfirming === p.id}
+                <button type="button" onclick={() => wallConfirming.set("")}>
                   Cancel
                 </button>
               {/if}

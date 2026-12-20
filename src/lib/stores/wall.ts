@@ -1,13 +1,41 @@
 // The public wall of the node the active identity publishes to.
 
 import { tick } from "svelte";
-import { get, writable } from "svelte/store";
+import { derived, get, writable } from "svelte/store";
 import { api, errorText, type WallPolicyView, type WallPostView } from "$lib/api";
 import { activeIdentity } from "$lib/stores/identity";
 
 export const wallFeed = writable<WallPostView[]>([]);
 export const wallPolicy = writable<WallPolicyView | null>(null);
 export const wallError = writable<string | null>(null);
+/// True once a load of an available wall has succeeded, until the next
+/// failure or clear. Until then an empty feed says nothing about the wall.
+export const wallLoaded = writable<boolean>(false);
+/// Show "nothing on the wall" only for a wall that loaded and is empty.
+export const wallEmpty = derived(
+  [wallLoaded, wallPolicy, wallFeed],
+  ([loaded, policy, feed]) => loaded && policy?.available === true && feed.length === 0,
+);
+/// The unsent post and the post awaiting a second Delete click. Both belong
+/// to the identity that was active when they were made, so a clear drops them.
+export const wallDraft = writable<string>("");
+export const wallConfirming = writable<string>("");
+
+/// What a node without walls looks like, whichever request found out.
+const UNAVAILABLE: WallPolicyView = {
+  available: false,
+  posting: "nobody",
+  allowed: false,
+  max_chars: 0,
+  daily_limit: 0,
+  remaining: 0,
+};
+
+function errorKind(err: unknown): string | undefined {
+  return typeof err === "object" && err !== null && "kind" in err
+    ? String((err as { kind: unknown }).kind)
+    : undefined;
+}
 
 // Goes up when the wall is cleared and with every load, so an answer that
 // comes back late does not replace a newer one, or another identity's.
@@ -48,10 +76,18 @@ export async function loadWall(): Promise<void> {
     ]);
     if (session !== start || loads !== load) return;
     wallPolicy.set(policy);
-    wallFeed.set(feed);
+    wallFeed.set(policy.available ? feed : []);
     wallError.set(null);
+    wallLoaded.set(policy.available);
   } catch (err) {
     if (session !== start || loads !== load) return;
+    wallLoaded.set(false);
+    if (errorKind(err) === "wall_unavailable") {
+      wallPolicy.set(UNAVAILABLE);
+      wallFeed.set([]);
+      wallError.set(null);
+      return;
+    }
     // A policy from before the failure must not keep posting switched on.
     wallPolicy.set(null);
     wallError.set(errorText(err));
@@ -64,7 +100,12 @@ export async function postToWall(text: string): Promise<boolean> {
   try {
     const made = await api.wallPost(currentIdentity(), text);
     if (session !== start) return false;
+    // A load already in flight answers from before this post.
+    loads += 1;
     wallFeed.update((feed) => [made, ...feed]);
+    wallPolicy.update((p) =>
+      p && p.remaining !== null ? { ...p, remaining: Math.max(0, p.remaining - 1) } : p,
+    );
     wallError.set(null);
     return true;
   } catch (err) {
@@ -78,7 +119,10 @@ export async function deleteFromWall(id: string): Promise<void> {
   try {
     await api.wallDelete(currentIdentity(), id);
     if (session !== start) return;
-    wallFeed.update((feed) => feed.filter((p) => p.id !== id));
+    // A load already in flight answers from before this delete.
+    loads += 1;
+    // Another author's post may carry the same id; only ours went.
+    wallFeed.update((feed) => feed.filter((p) => !(p.mine && p.id === id)));
     wallError.set(null);
   } catch (err) {
     if (session === start) wallError.set(errorText(err));
@@ -90,4 +134,7 @@ export function clearWall(): void {
   wallFeed.set([]);
   wallPolicy.set(null);
   wallError.set(null);
+  wallLoaded.set(false);
+  wallDraft.set("");
+  wallConfirming.set("");
 }

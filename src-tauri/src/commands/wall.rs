@@ -46,18 +46,64 @@ const NO_WALL: &str = "Your node does not have a public wall.";
 const UNCONFIGURED: &str =
     "the wall needs a configured publish (TSIG) destination — open Settings to add one";
 
+const BAD_SAVED_ENDPOINT: &str = "Your node's saved address is not usable. Register with \
+     your node again in Settings.";
+
+/// The one check for a node address, used when it is saved and again before
+/// it is used. Returns the address as the URL parser serialises it, without
+/// a trailing `/`, so a request goes exactly where was checked. The error is
+/// the end of a sentence starting "the endpoint …".
+pub(crate) fn parse_endpoint(raw: &str) -> Result<String, &'static str> {
+    let raw = raw.trim();
+    // A parser reads `\` as `/` after a special scheme, so `https://\evil`
+    // would name a host the user never typed.
+    if raw.contains('\\') || raw.chars().any(char::is_control) {
+        return Err("must not contain backslashes or control characters");
+    }
+    let Some(rest) = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"))
+    else {
+        return Err("must start with http:// or https://");
+    };
+    // The parser also skips extra slashes after a special scheme, so it
+    // would read `https:///evil` as host `evil`; the host must follow `//`.
+    if rest.starts_with('/') {
+        return Err("must name a host");
+    }
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return Err("must name a host");
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("must start with http:// or https://");
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err("must name a host");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("must not carry a user name or password");
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("must not carry a query or fragment");
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
 /// Base URL of the node's HTTP API: the registration endpoint when one was
-/// remembered, otherwise `https://<zone>`.
-pub fn wall_base_url(cfg: &PublishConfig) -> String {
-    match cfg
+/// remembered, otherwise `https://<zone>`. Checked here as well as when it
+/// was saved, so a bad saved value never becomes a request.
+pub fn wall_base_url(cfg: &PublishConfig) -> CommandResult<String> {
+    let candidate = match cfg
         .endpoint
         .as_deref()
-        .map(|e| e.trim().trim_end_matches('/'))
+        .map(str::trim)
         .filter(|e| !e.is_empty())
     {
         Some(endpoint) => endpoint.to_string(),
         None => format!("https://{}", normalize_zone(&cfg.zone)),
-    }
+    };
+    parse_endpoint(&candidate)
+        .map_err(|_| CommandError::new("wall_unreachable", BAD_SAVED_ENDPOINT))
 }
 
 /// The zone as the node and the library compare it.
@@ -179,7 +225,7 @@ pub(crate) struct FeedRow {
 
 #[derive(Debug, Deserialize)]
 struct FeedWire {
-    #[serde(default)]
+    // Required: a 200 without it is a node error, not an empty wall.
     posts: Vec<FeedRow>,
 }
 
@@ -214,8 +260,8 @@ fn accept(row: &FeedRow, post: &WallPost, me: &str) -> Option<WallPostView> {
 /// Parse a `GET /v1/wall` body and keep only the posts `verify` accepts and
 /// whose row agrees with the signed post, in the node's order. At most
 /// [`VERIFY_CONCURRENCY`] checks run at once. When nothing could be shown
-/// and every row is one that could not be checked, the result is
-/// `wall_unchecked` rather than an empty wall.
+/// and any row could not be checked, the result is `wall_unchecked`
+/// rather than an empty wall. Repeated `(author, id)` pairs are shown once.
 pub(crate) async fn parse_feed<F, Fut>(
     body: &str,
     me: &str,
@@ -263,12 +309,15 @@ where
             }
         }
     }
+    let mut seen = std::collections::HashSet::new();
     let shown: Vec<WallPostView> = rows
         .iter()
         .zip(verified)
         .filter_map(|(row, post)| accept(row, post.as_ref()?, me))
+        // A node can repeat a row; author and id together name one post.
+        .filter(|v| seen.insert((v.author.clone(), v.id.clone())))
         .collect();
-    if shown.is_empty() && unchecked == rows.len() {
+    if shown.is_empty() && unchecked > 0 {
         return Err(CommandError::new("wall_unchecked", WALL_UNCHECKED));
     }
     Ok(shown)
@@ -341,6 +390,13 @@ pub(crate) async fn fetch_policy(base_url: &str, username: &str) -> CommandResul
     }
 }
 
+/// The body of the node's feed; `wall_unavailable` on a node without walls.
+pub(crate) async fn fetch_feed(base_url: &str) -> CommandResult<String> {
+    get(base_url, "/v1/wall", &[])
+        .await?
+        .ok_or_else(|| CommandError::new("wall_unavailable", NO_WALL))
+}
+
 /// What a wall command needs from the unlocked identity, copied out so the
 /// lock is not held across network calls.
 struct WallSession {
@@ -377,7 +433,7 @@ impl WallSession {
             client,
             address: format!("{username}@{}", normalize_zone(&domain)),
             username,
-            base_url: wall_base_url(&publish),
+            base_url: wall_base_url(&publish)?,
         })
     }
 
@@ -401,16 +457,14 @@ pub async fn wall_policy(
 }
 
 /// The node's wall, keeping only posts that verify against their author's
-/// published identity. Empty on a node without walls.
+/// published identity. `wall_unavailable` on a node without walls.
 #[tauri::command]
 pub async fn wall_feed(
     identity: String,
     state: State<'_, AppState>,
 ) -> CommandResult<Vec<WallPostView>> {
     let session = WallSession::of(&state, &identity).await?;
-    let Some(body) = session.feed_body().await? else {
-        return Ok(Vec::new());
-    };
+    let body = fetch_feed(&session.base_url).await?;
     let client = Arc::clone(&session.client);
     parse_feed(&body, &session.address, move |wire: String| {
         let client = Arc::clone(&client);
@@ -492,13 +546,74 @@ mod tests {
     #[test]
     fn wall_base_url_prefers_endpoint() {
         let cfg = publish(Some("https://node.example.org/"));
-        assert_eq!(wall_base_url(&cfg), "https://node.example.org");
+        assert_eq!(wall_base_url(&cfg).unwrap(), "https://node.example.org");
     }
 
     #[test]
     fn wall_base_url_falls_back_to_zone() {
-        assert_eq!(wall_base_url(&publish(None)), "https://mesh.example");
-        assert_eq!(wall_base_url(&publish(Some("  "))), "https://mesh.example");
+        assert_eq!(
+            wall_base_url(&publish(None)).unwrap(),
+            "https://mesh.example"
+        );
+        assert_eq!(
+            wall_base_url(&publish(Some("  "))).unwrap(),
+            "https://mesh.example"
+        );
+    }
+
+    #[test]
+    fn a_bad_saved_endpoint_is_never_used() {
+        for bad in [
+            "https://\\evil.example",
+            "https://user@node.example.org",
+            "https:///evil",
+            "javascript:alert(1)",
+        ] {
+            let err = wall_base_url(&publish(Some(bad))).unwrap_err();
+            assert_eq!(err.kind, "wall_unreachable", "{bad}");
+            assert_eq!(err.message, BAD_SAVED_ENDPOINT, "{bad}");
+        }
+    }
+
+    #[test]
+    fn endpoint_rules() {
+        assert_eq!(
+            parse_endpoint(" https://Node.Example.org/dmp/ ").unwrap(),
+            "https://node.example.org/dmp"
+        );
+        for (bad, why) in [
+            (
+                "https://\\evil.example",
+                "must not contain backslashes or control characters",
+            ),
+            (
+                "https://node.example.org\\x",
+                "must not contain backslashes or control characters",
+            ),
+            (
+                "https://node\texample.org",
+                "must not contain backslashes or control characters",
+            ),
+            (
+                "https://user@host.example",
+                "must not carry a user name or password",
+            ),
+            (
+                "https://user:pw@host.example",
+                "must not carry a user name or password",
+            ),
+            (
+                "https://host.example/?x=1",
+                "must not carry a query or fragment",
+            ),
+            (
+                "https://host.example#f",
+                "must not carry a query or fragment",
+            ),
+            ("ftp://host.example", "must start with http:// or https://"),
+        ] {
+            assert_eq!(parse_endpoint(bad), Err(why), "{bad}");
+        }
     }
 
     #[test]
@@ -696,6 +811,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn feed_is_unchecked_when_one_is_unchecked_and_the_rest_are_forged() {
+        let c = DmpCrypto::from_private_bytes(&[5; 32]).unwrap();
+        let (a, a_wire) = post(&c, 1, "alice", "mesh.example", "x");
+        let (b, _) = post(&c, 2, "alice", "mesh.example", "y");
+        let body = feed_of(&[
+            row(&a, "alice@mesh.example", "mesh.example", &a_wire),
+            row(
+                &b,
+                "alice@mesh.example",
+                "mesh.example",
+                "v=dmp1;t=wall;d=AAAA",
+            ),
+        ]);
+        let err = parse_feed(
+            &body,
+            "me@mesh.example",
+            |_wire: String| async move { Ok(None) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind, "wall_unchecked");
+    }
+
+    #[tokio::test]
+    async fn a_repeated_row_is_shown_once() {
+        let c = DmpCrypto::from_private_bytes(&[5; 32]).unwrap();
+        let (a, a_wire) = post(&c, 1, "alice", "mesh.example", "x");
+        let r = row(&a, "alice@mesh.example", "mesh.example", &a_wire);
+        let body = feed_of(&[r.clone(), r]);
+        let views = parse_feed(&body, "me@mesh.example", |wire: String| async move {
+            Ok(WallPost::parse_and_verify(&wire))
+        })
+        .await
+        .unwrap();
+        assert_eq!(views.len(), 1);
+    }
+
+    #[test]
+    fn a_feed_answer_without_posts_is_an_error() {
+        let err = parse_feed_rows(r#"{"error":"database unavailable"}"#).unwrap_err();
+        assert_eq!(err.kind, "wall_unreachable");
+        assert!(
+            parse_feed_rows(r#"{"zone":"z","posts":[]}"#)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
     async fn feed_of_only_bad_signatures_is_empty_not_unchecked() {
         let c = DmpCrypto::from_private_bytes(&[5; 32]).unwrap();
         let (a, _) = post(&c, 1, "alice", "mesh.example", "x");
@@ -820,6 +984,22 @@ mod tests {
         assert_eq!(err.message, POST_ALREADY_GONE);
     }
 
+    #[test]
+    fn delete_refuses_a_row_labelled_mine_carrying_someone_elses_wire() {
+        let c = DmpCrypto::from_private_bytes(&[5; 32]).unwrap();
+        // Same id, row says it is mine, but the wire is signed as alice's.
+        let (theirs, theirs_wire) = post(&c, 7, "alice", "mesh.example", "x");
+        let body = feed_of(&[row(
+            &theirs,
+            "me@mesh.example",
+            "mesh.example",
+            &theirs_wire,
+        )]);
+        let feed = parse_feed_rows(&body).unwrap();
+        let err = find_own_wire(&feed, "me@mesh.example", &theirs.post_id_hex()).unwrap_err();
+        assert_eq!(err.message, POST_ALREADY_GONE);
+    }
+
     use std::io::{Read, Write};
 
     /// A one-request-per-connection HTTP server on 127.0.0.1 answering with
@@ -902,6 +1082,14 @@ mod tests {
             "request was {:?}",
             seen[0]
         );
+    }
+
+    #[tokio::test]
+    async fn a_feed_404_is_wall_unavailable() {
+        let (base, server) = serve(vec![reply("404 Not Found", "", "{}")]);
+        let err = fetch_feed(&base).await.unwrap_err();
+        assert_eq!(err.kind, "wall_unavailable");
+        server.join().unwrap();
     }
 
     #[tokio::test]

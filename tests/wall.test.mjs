@@ -14,13 +14,27 @@ const { api } = await server.ssrLoadModule("/src/lib/api.ts");
 const { activeIdentity } = await server.ssrLoadModule("/src/lib/stores/identity.ts");
 const {
   wallFeed, wallPolicy, wallError, loadWall, postToWall, deleteFromWall,
-  charCount, canPost, clearWall,
+  charCount, canPost, clearWall, wallLoaded, wallEmpty, wallDraft, wallConfirming,
 } = await server.ssrLoadModule("/src/lib/stores/wall.ts");
 
 const policy = (o = {}) => ({
   available: true, posting: "open", allowed: true, max_chars: 280, daily_limit: 10, remaining: 5, ...o,
 });
 const post = (id, o = {}) => ({ id, author: "alice@a.test", origin: "a.test", ts: 1, text: id, mine: true, ...o });
+
+// A mocked call that says when it was made and answers when told to.
+function held() {
+  const started = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  return {
+    started: started.promise,
+    answer,
+    fn: () => {
+      started.resolve();
+      return answer.promise;
+    },
+  };
+}
 
 beforeEach(() => {
   clearWall();
@@ -88,14 +102,15 @@ test("deleteFromWall removes the post", async () => {
 });
 
 test("late feed for an old identity is ignored", async () => {
-  const slow = Promise.withResolvers();
-  api.wallFeed = () => slow.promise;
+  const slow = held();
+  api.wallFeed = slow.fn;
   const old = loadWall();
+  await slow.started;
   clearWall();
   activeIdentity.set({ username: "bob" });
   api.wallFeed = async () => [post("bob-post")];
   await loadWall();
-  slow.resolve([post("alice-post")]);
+  slow.answer.resolve([post("alice-post")]);
   await old;
   assert.deepEqual(get(wallFeed).map((p) => p.id), ["bob-post"]);
 });
@@ -111,12 +126,13 @@ test("loadWall failure clears the policy and keeps the feed", async () => {
 });
 
 test("two loads on one identity: the older answer is dropped", async () => {
-  const slow = Promise.withResolvers();
-  api.wallFeed = () => slow.promise;
+  const slow = held();
+  api.wallFeed = slow.fn;
   const old = loadWall();
+  await slow.started;
   api.wallFeed = async () => [post("new")];
   await loadWall();
-  slow.resolve([post("old")]);
+  slow.answer.resolve([post("old")]);
   await old;
   assert.deepEqual(get(wallFeed).map((p) => p.id), ["new"]);
 });
@@ -159,4 +175,86 @@ test("a clear in the same flush as a load does not cancel the load", async () =>
   await pending;
   assert.deepEqual(get(wallFeed).map((p) => p.id), ["a"]);
   assert.equal(get(wallPolicy).available, true);
+});
+
+test("the empty-wall state needs a successful load of an available wall", async () => {
+  assert.equal(get(wallEmpty), false, "before any load");
+  api.wallFeed = async () => { throw { kind: "wall_unreachable", message: "no node" }; };
+  await loadWall();
+  assert.equal(get(wallEmpty), false, "after a failure");
+  api.wallPolicy = async () => policy({ available: false });
+  api.wallFeed = async () => [];
+  await loadWall();
+  assert.equal(get(wallEmpty), false, "on a node without walls");
+  api.wallPolicy = async () => policy();
+  await loadWall();
+  assert.equal(get(wallEmpty), true, "loaded and empty");
+  api.wallFeed = async () => { throw { kind: "wall_unchecked", message: "unchecked" }; };
+  await loadWall();
+  assert.equal(get(wallEmpty), false, "a later failure");
+});
+
+test("a feed that says the node has no wall shows the wall as unavailable", async () => {
+  api.wallFeed = async () => { throw { kind: "wall_unavailable", message: "no wall" }; };
+  await loadWall();
+  assert.equal(get(wallPolicy).available, false);
+  assert.equal(get(wallError), null);
+  assert.equal(get(wallLoaded), false);
+  assert.equal(canPost(get(wallPolicy), "hi"), false);
+});
+
+test("a switch or lock drops the draft and the pending delete", () => {
+  wallDraft.set("alice's words");
+  wallConfirming.set("a");
+  clearWall();
+  assert.equal(get(wallDraft), "");
+  assert.equal(get(wallConfirming), "");
+});
+
+test("deleting removes only our own post with that id", async () => {
+  wallFeed.set([post("a"), post("a", { author: "bob@b.test", mine: false }), post("b")]);
+  api.wallDelete = async () => {};
+  await deleteFromWall("a");
+  assert.deepEqual(
+    get(wallFeed).map((p) => `${p.author}/${p.id}`),
+    ["bob@b.test/a", "alice@a.test/b"],
+  );
+});
+
+test("a load that started before a post cannot undo it", async () => {
+  const slow = held();
+  api.wallFeed = slow.fn;
+  const pending = loadWall();
+  await slow.started;
+  api.wallPost = async () => post("new");
+  assert.equal(await postToWall("hi"), true);
+  slow.answer.resolve([post("old")]);
+  await pending;
+  assert.deepEqual(get(wallFeed).map((p) => p.id), ["new"]);
+});
+
+test("a load that started before a delete cannot bring the post back", async () => {
+  wallFeed.set([post("a"), post("b")]);
+  const slow = held();
+  api.wallFeed = slow.fn;
+  const pending = loadWall();
+  await slow.started;
+  api.wallDelete = async () => {};
+  await deleteFromWall("a");
+  slow.answer.resolve([post("a"), post("b")]);
+  await pending;
+  assert.deepEqual(get(wallFeed).map((p) => p.id), ["b"]);
+});
+
+test("a post uses up one of the posts left today", async () => {
+  api.wallPolicy = async () => policy({ remaining: 1 });
+  await loadWall();
+  api.wallPost = async () => post("new");
+  assert.equal(await postToWall("hi"), true);
+  assert.equal(get(wallPolicy).remaining, 0);
+  assert.equal(canPost(get(wallPolicy), "again"), false);
+  api.wallPolicy = async () => policy({ remaining: null });
+  await loadWall();
+  await postToWall("hi");
+  assert.equal(get(wallPolicy).remaining, null);
 });
