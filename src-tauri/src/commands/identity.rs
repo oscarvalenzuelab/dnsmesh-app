@@ -693,11 +693,17 @@ fn clean_endpoint(endpoint: Option<&str>) -> Result<Option<String>, CommandError
             "publish.endpoint must start with http:// or https://",
         ));
     };
-    if rest.trim_start_matches('/').is_empty() {
-        return Err(CommandError::new(
-            "validation",
-            "publish.endpoint must name a host",
-        ));
+    // The URL parser skips extra slashes after a special scheme, so it would
+    // read `https:///evil` as host `evil`; the host must follow `//` directly.
+    let no_host = || CommandError::new("validation", "publish.endpoint must name a host");
+    if rest.starts_with('/') {
+        return Err(no_host());
+    }
+    if reqwest::Url::parse(e)
+        .ok()
+        .is_none_or(|u| u.host_str().is_none_or(str::is_empty))
+    {
+        return Err(no_host());
     }
     if rest.contains(['?', '#']) {
         return Err(CommandError::new(
@@ -1053,7 +1059,7 @@ mod tests {
             clean_endpoint(Some("node.example.com")).unwrap_err().kind,
             "validation"
         );
-        for bare in ["https://", "http:///"] {
+        for bare in ["https://", "http:///", "https:///evil", "https://?"] {
             assert_eq!(
                 clean_endpoint(Some(bare)).unwrap_err().message,
                 "publish.endpoint must name a host",

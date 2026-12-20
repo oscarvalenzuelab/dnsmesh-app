@@ -33,8 +33,11 @@ pub(crate) const WALL_REFUSED: &str = "Your node did not accept this post. You m
      wrong.";
 pub(crate) const WALL_UNREACHABLE: &str =
     "Could not reach your node's wall. Check your connection and try again.";
-pub(crate) const WALL_UNCHECKED: &str =
-    "Could not check the posts on this wall right now. Try again in a minute.";
+// An empty identity answer is either a lookup failure or an author who removed
+// their identity; the two look the same, so the sentence names both.
+pub(crate) const WALL_UNCHECKED: &str = "None of the posts here could be checked against their \
+     author's published identity. Your connection's name lookups may be failing, or the authors \
+     may have removed their identities.";
 pub(crate) const DELETE_REFUSED: &str =
     "Your node did not accept this delete. Try again in a minute.";
 pub(crate) const NODE_BUSY: &str = "Your node is busy. Try again in a minute.";
