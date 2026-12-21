@@ -384,6 +384,10 @@ pub async fn init_or_unlock(
     args: InitOrUnlockArgs,
     state: State<'_, AppState>,
 ) -> CommandResult<IdentityInfo> {
+    unlock(args, &state).await
+}
+
+async fn unlock(args: InitOrUnlockArgs, state: &AppState) -> CommandResult<IdentityInfo> {
     let requested = sanitize_username(&args.username)?;
     if args.passphrase.is_empty() {
         return Err(CommandError::new(
@@ -1230,6 +1234,52 @@ mod tests {
         assert_eq!(err.kind, "validation");
     }
 
+    fn create(username: &str, domain: &str) -> InitOrUnlockArgs {
+        InitOrUnlockArgs {
+            username: username.into(),
+            passphrase: "correct horse battery staple".into(),
+            domain: Some(domain.into()),
+            confirm_pin_verifier: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn second_identity_with_a_taken_name_publishes_that_name() {
+        let dir = TempDir::new().unwrap();
+        let state = AppState::new(dir.path().to_path_buf());
+        unlock(create("alkamod", "dmp.dnsmesh.io"), &state)
+            .await
+            .unwrap();
+
+        let info = unlock(create("alkamod", "dmp.dnsmesh.pro"), &state)
+            .await
+            .unwrap();
+        assert_eq!(info.username, "alkamod@dmp.dnsmesh.pro");
+        assert_eq!(info.name, "alkamod");
+        assert_eq!(info.domain, "dmp.dnsmesh.pro");
+        {
+            let guard = state.active.read().await;
+            let active = guard.as_ref().unwrap();
+            assert_eq!(active.client.username(), "alkamod");
+            assert_eq!(active.client.domain(), "dmp.dnsmesh.pro");
+        }
+        assert!(state.identity_dir("alkamod@dmp.dnsmesh.pro").is_dir());
+
+        let idx = state.load_index().unwrap();
+        let keys: Vec<&str> = idx.identities.iter().map(|e| e.username.as_str()).collect();
+        assert_eq!(keys, vec!["alkamod", "alkamod@dmp.dnsmesh.pro"]);
+        assert_eq!(idx.active.as_deref(), Some("alkamod@dmp.dnsmesh.pro"));
+
+        // Reopening the first by its key still gets the first.
+        let mut again = create("alkamod", "dmp.dnsmesh.io");
+        again.domain = None;
+        let first = unlock(again, &state).await.unwrap();
+        assert_eq!(
+            (first.username.as_str(), first.name.as_str(), first.domain.as_str()),
+            ("alkamod", "alkamod", "dmp.dnsmesh.io"),
+        );
+    }
+
     #[test]
     fn index_entry_without_name_round_trips_unchanged() {
         let yaml = "identities:\n- username: alkamod\n  domain: dmp.dnsmesh.io\n";
@@ -1428,6 +1478,7 @@ mod tests {
             .iter()
             .map(|entry| IdentitySummary {
                 username: entry.username.clone(),
+                name: entry.network_name().to_string(),
                 domain: entry.domain.clone(),
                 is_active: Some(entry.username.as_str()) == loaded.active.as_deref(),
             })
