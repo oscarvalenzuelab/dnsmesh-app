@@ -17,8 +17,8 @@ breaking wire-format changes there will be reflected here.
 
 ### Changed
 
-- A **Public wall** row at the top of the chat list brings the wall back
-  from any open chat.
+- On a wide window, a **Public wall** row at the top of the chat list brings
+  the wall back from any open chat.
 - On a narrow window a bar at the bottom switches between **Public**,
   **Chats** and **New**. Public shows only when your node has a wall.
 - Wall posts show a round picture with the author's first letter, the name

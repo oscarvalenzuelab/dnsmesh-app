@@ -75,6 +75,7 @@
   // What a narrow window shows when no chat is open: the chat list or the
   // public wall. The bar at the bottom switches between them.
   let narrowTab = $state<"chats" | "public">("chats");
+  const WALL_RETRY_MS = 60_000;
 
   // Find out whether the node has a wall as soon as an identity is unlocked,
   // so the wall row and the Public tab can appear before the wall is opened.
@@ -91,9 +92,26 @@
       void loadWall();
     }
   });
-  // A wall that went away takes the Public tab with it.
+  // A node that could not be reached is asked again every minute, so the
+  // wall row and the Public tab come back with it. A node that answered it
+  // has no wall is not asked again.
   $effect(() => {
-    if (!$wallShowsOnHome && narrowTab === "public") narrowTab = "chats";
+    if (!$activeIdentity?.username || !$wallError) return;
+    const retry = setTimeout(() => {
+      wallError.set(null);
+      void loadWall();
+    }, WALL_RETRY_MS);
+    return () => clearTimeout(retry);
+  });
+  // A wall that went away takes the Public tab with it; the focus moves to
+  // Chats rather than being dropped with the button.
+  let chatsTabEl: HTMLButtonElement | undefined = $state();
+  $effect(() => {
+    if (!$wallShowsOnHome && narrowTab === "public") {
+      const hadFocus = document.activeElement?.closest(".tabbar") != null;
+      narrowTab = "chats";
+      if (hadFocus) tick().then(() => chatsTabEl?.focus());
+    }
   });
   const NARROW_BREAKPOINT_PX = 560;
 
@@ -1090,6 +1108,7 @@
         {/if}
         <button
           type="button"
+          bind:this={chatsTabEl}
           class:active={narrowTab === "chats"}
           aria-current={narrowTab === "chats" ? "page" : undefined}
           onclick={showChats}
