@@ -1038,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "dnsmesh-app"
-version = "0.1.0-alpha.18"
+version = "0.1.0-alpha.19"
 dependencies = [
  "anyhow",
  "argon2",
