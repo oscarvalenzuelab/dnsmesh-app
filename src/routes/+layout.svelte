@@ -432,7 +432,7 @@
           onclick={toggleOverflow}
           aria-haspopup="true"
           aria-expanded={overflowOpen}
-          aria-label={$requestCount > 0 ? `Open menu (${$requestCount} pending intros)` : "Open menu"}
+          aria-label={$requestCount > 0 ? `Open menu (${$requestCount} pending requests)` : "Open menu"}
           title="Menu"
         >
           ☰
@@ -444,7 +444,7 @@
           <div class="menu overflow-menu" role="menu">
             <button type="button" class="overflow-item" onclick={() => navTo("/")}>Chat</button>
             <button type="button" class="overflow-item intros-item" onclick={() => navTo("/intro")}>
-              <span>Intros</span>
+              <span>Requests</span>
               {#if $requestCount > 0}
                 <span class="intro-badge" aria-label={`${$requestCount} pending`}>{$requestCount}</span>
               {/if}

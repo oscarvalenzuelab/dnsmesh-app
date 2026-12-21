@@ -2,8 +2,15 @@
 
 import { tick } from "svelte";
 import { derived, get, writable } from "svelte/store";
-import { api, errorText, type WallPolicyView, type WallPostView } from "$lib/api";
+import {
+  api,
+  errorText,
+  type ContactView,
+  type WallPolicyView,
+  type WallPostView,
+} from "$lib/api";
 import { activeIdentity } from "$lib/stores/identity";
+import { contacts, refreshContacts } from "$lib/stores/contacts";
 
 export const wallFeed = writable<WallPostView[]>([]);
 export const wallPolicy = writable<WallPolicyView | null>(null);
@@ -147,6 +154,45 @@ export async function deleteFromWall(id: string): Promise<void> {
   } catch (err) {
     if (session === start) wallError.set(errorText(err));
   }
+}
+
+/// Whether the author of a post (`user@zone`) is already a contact.
+export function isContact(list: ContactView[], author: string): boolean {
+  const want = author.toLowerCase();
+  return list.some((c) => `${c.username}@${c.domain}`.toLowerCase() === want);
+}
+
+/// The draft with the author mentioned at the front, for a public reply. A
+/// draft that already mentions them anywhere is left as it is.
+export function withMention(draft: string, author: string): string {
+  const address = author.toLowerCase();
+  const mentioned = draft
+    .toLowerCase()
+    .split(/\s+/)
+    .some((word) => word.replace(/[.,!?;:)\]}'"]+$/, "") === `@${address}`);
+  return mentioned ? draft : `@${address} ${draft.trimStart()}`;
+}
+
+/// Whether the wall still belongs to the identity a step started under.
+export function wallSession(): number {
+  return session;
+}
+
+/// The address to open a chat with the author of a post, adding them to
+/// contacts from DNS first when they are not one yet. Null when the identity
+/// changed on the way, so nothing should open; a failure throws.
+export async function contactFor(author: string): Promise<string | null> {
+  const start = session;
+  const address = author.toLowerCase();
+  if (isContact(get(contacts), address)) return address;
+  await api.fetchAndAddContact(address);
+  if (session !== start) return null;
+  await refreshContacts();
+  if (session !== start) return null;
+  if (!isContact(get(contacts), address)) {
+    throw new Error(`${address} was not added to your contacts.`);
+  }
+  return address;
 }
 
 export function clearWall(): void {

@@ -1,6 +1,9 @@
 <script lang="ts">
-  import { onDestroy, type Snippet } from "svelte";
+  import { onDestroy, tick, type Snippet } from "svelte";
+  import { goto } from "$app/navigation";
+  import { errorText } from "$lib/api";
   import { activeIdentity } from "$lib/stores/identity";
+  import { contacts } from "$lib/stores/contacts";
   import {
     wallFeed,
     wallPolicy,
@@ -14,12 +17,21 @@
     charCount,
     canPost,
     wallShowsOnHome,
+    isContact,
+    withMention,
+    contactFor,
+    wallSession,
   } from "$lib/stores/wall";
 
   // With a fallback, the wall shows only once the node has answered that it
   // has one; until then, and for a node without a wall or one that could not
   // be reached, the fallback shows instead. The home screen uses this.
-  let { fallback }: { fallback?: Snippet } = $props();
+  // `onMessage` opens a chat with an address; without it, the chat screen
+  // is opened with that contact.
+  let {
+    fallback,
+    onMessage,
+  }: { fallback?: Snippet; onMessage?: (address: string) => void } = $props();
 
   // The draft and the post id whose delete was clicked once (a second click
   // deletes; `window.confirm` answers "no" unasked in the Tauri webview) live
@@ -51,6 +63,67 @@
       await postToWall($wallDraft);
     } finally {
       posting = false;
+    }
+  }
+
+  // The post whose author card is open, the post whose author is being added
+  // or messaged, and why the last such step failed (shown on that post).
+  let cardFor = $state<string>("");
+  let workingOn = $state<string>("");
+  let working = $state<"add" | "open" | "">("");
+  let actionError = $state<{ post: string; text: string } | null>(null);
+  // None of it belongs to the next identity.
+  $effect(() => {
+    void $activeIdentity?.username;
+    cardFor = "";
+    actionError = null;
+    workingOn = "";
+    working = "";
+  });
+  let composerEl = $state<HTMLTextAreaElement | null>(null);
+
+  function postKey(p: { author: string; id: string }): string {
+    return `${p.author}/${p.id}`;
+  }
+
+  function toggleCard(key: string) {
+    cardFor = cardFor === key ? "" : key;
+    actionError = null;
+  }
+
+  // Add the author to contacts if needed; with `open`, then open a chat.
+  async function reachAuthor(key: string, author: string, open: boolean) {
+    if (workingOn) return;
+    const start = wallSession();
+    workingOn = key;
+    working = open ? "open" : "add";
+    actionError = null;
+    try {
+      const address = await contactFor(author);
+      // Open nothing for an identity that is no longer the one clicked for.
+      if (address && open && wallSession() === start) {
+        if (onMessage) onMessage(address);
+        else void goto(`/?contact=${encodeURIComponent(address)}`);
+      }
+    } catch (err) {
+      if (wallSession() === start) actionError = { post: key, text: errorText(err) };
+    } finally {
+      // A newer identity may have started its own step meanwhile.
+      if (wallSession() === start) {
+        workingOn = "";
+        working = "";
+      }
+    }
+  }
+
+  async function replyOnWall(author: string) {
+    wallDraft.set(withMention($wallDraft, author));
+    await tick();
+    if (composerEl) {
+      composerEl.scrollIntoView({ block: "nearest" });
+      composerEl.focus();
+      const end = composerEl.value.length;
+      composerEl.setSelectionRange(end, end);
     }
   }
 
@@ -146,6 +219,7 @@
         >
           <p class="warn small">Anyone can read this.</p>
           <textarea
+            bind:this={composerEl}
             aria-label="Write a public post"
             rows="3"
             bind:value={$wallDraft}
@@ -183,18 +257,76 @@
         <ul class="feed">
           {#each $wallFeed as p (`${p.author}/${p.id}`)}
             <li class="post">
-              <span
-                class="avatar"
-                style:background={avatarColour(p.author)}
-                aria-hidden="true"
-              >{[...nameOf(p.author)][0]?.toUpperCase() ?? "?"}</span>
+              {#if p.mine}
+                <span
+                  class="avatar"
+                  style:background={avatarColour(p.author)}
+                  aria-hidden="true"
+                >{[...nameOf(p.author)][0]?.toUpperCase() ?? "?"}</span>
+              {:else}
+                <button
+                  type="button"
+                  class="avatar avatar-button"
+                  style:background={avatarColour(p.author)}
+                  aria-label={`About ${p.author}`}
+                  aria-expanded={cardFor === postKey(p)}
+                  onclick={() => toggleCard(postKey(p))}
+                >{[...nameOf(p.author)][0]?.toUpperCase() ?? "?"}</button>
+              {/if}
               <div class="post-body">
-                <div class="author">{nameOf(p.author)}</div>
+                {#if p.mine}
+                  <div class="author">{nameOf(p.author)}</div>
+                {:else}
+                  <button
+                    type="button"
+                    class="author author-button"
+                    aria-expanded={cardFor === postKey(p)}
+                    onclick={() => toggleCard(postKey(p))}
+                  >{nameOf(p.author)}</button>
+                  {#if cardFor === postKey(p)}
+                    <div class="card">
+                      <span class="card-address">{p.author}</span>
+                      <div class="card-actions">
+                        {#if isContact($contacts, p.author)}
+                          <span class="muted small">✓ In your contacts</span>
+                        {:else}
+                          <button
+                            type="button"
+                            disabled={workingOn !== ""}
+                            onclick={() => reachAuthor(postKey(p), p.author, false)}
+                          >{workingOn === postKey(p) && working === "add" ? "Adding…" : "Add to contacts"}</button>
+                        {/if}
+                        <button
+                          type="button"
+                          disabled={workingOn !== ""}
+                          onclick={() => reachAuthor(postKey(p), p.author, true)}
+                        >Message</button>
+                      </div>
+                    </div>
+                  {/if}
+                {/if}
                 <p class="text">{p.text}</p>
                 <div class="post-meta">
                   <span title={new Date(p.ts * 1000).toLocaleString()}>{relativeTime(p.ts)}</span>
                   {#if domainOf(p.author)}
                     <span>from {domainOf(p.author)}</span>
+                  {/if}
+                  {#if !p.mine}
+                    {#if $wallPolicy?.available && $wallPolicy.allowed !== false}
+                      <button
+                        type="button"
+                        class="link"
+                        aria-label={`Reply to ${p.author} on the wall`}
+                        onclick={() => replyOnWall(p.author)}
+                      >Reply on wall</button>
+                    {/if}
+                    <button
+                      type="button"
+                      class="link"
+                      aria-label={`Reply to ${p.author} privately`}
+                      disabled={workingOn !== ""}
+                      onclick={() => reachAuthor(postKey(p), p.author, true)}
+                    >{workingOn === postKey(p) && working === "open" ? "Opening…" : "Reply privately"}</button>
                   {/if}
                   {#if p.mine}
                     {#if deleting === p.id}
@@ -227,6 +359,9 @@
                     {/if}
                   {/if}
                 </div>
+                {#if actionError?.post === postKey(p)}
+                  <p class="error small" role="alert">{actionError.text}</p>
+                {/if}
               </div>
             </li>
           {/each}
@@ -339,6 +474,50 @@
   .danger-link {
     color: var(--danger, #c0392b);
     font-weight: 600;
+  }
+  .avatar-button {
+    border: none;
+    padding: 0;
+    min-height: 0;
+    cursor: pointer;
+  }
+  .author-button {
+    display: block;
+    background: none;
+    border: none;
+    padding: 0;
+    min-height: 0;
+    font: inherit;
+    font-weight: 700;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .author-button:hover,
+  .author-button:focus-visible {
+    text-decoration: underline;
+  }
+  .card {
+    margin: 0.35rem 0;
+    padding: 0.5rem 0.6rem;
+    border: 1px solid var(--border, rgba(128, 128, 128, 0.3));
+    border-radius: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+  .card-address {
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .post-body .error {
+    margin: 0.35rem 0 0;
   }
   .confirm-q {
     color: var(--text-strong, inherit);
