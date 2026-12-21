@@ -1289,7 +1289,10 @@ mod tests {
         let idx: IdentityIndex = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(idx.identities[0].network_name(), "alkamod");
         let out = serde_yaml::to_string(&idx).unwrap();
-        assert!(!out.contains("name:"), "{out}");
+        assert!(
+            !out.lines().any(|l| l.trim_start().starts_with("name:")),
+            "{out}"
+        );
     }
 
     fn dummy_index_entry(state: &AppState, username: &str, domain: &str) {
