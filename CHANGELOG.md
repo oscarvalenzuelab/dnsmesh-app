@@ -15,6 +15,27 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.16] - 2026-12-20
+
+SDK pin moves to `dnsmesh-rs` `1d20c2e`.
+
+### Added
+
+- A Public wall screen, from the menu or the new-conversation picker. Post
+  short public text to your node's wall, read the posts of the nodes it
+  federates with, and delete your own posts. Every post is checked against its
+  author's published identity before it is shown. Needs a node on 0.9.0 or
+  later; on an older node the screen says the node has no wall yet.
+- Registering with a node now saves the node's address, so the app can find
+  its wall. Identities registered earlier may need to register again.
+- The app warns when an identity is not published or its prekeys are running
+  out.
+
+### Fixed
+
+- The inbox says when a check could not look at some messages, instead of
+  looking empty.
+
 ## [0.1.0-alpha.15] - 2026-12-19
 
 SDK pin moves to `dnsmesh-rs` `1aae8ac`.
