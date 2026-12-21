@@ -15,6 +15,15 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+### Changed
+
+- The public wall is now the home screen: with no chat open, the space
+  beside the chat list shows your node's wall. If the node has no wall, or
+  could not be reached, the space stays empty as before. On a narrow
+  window the wall still opens from **New chat → Public wall**.
+- Deleting your own wall post is a small trash button on the right of the
+  post. Click it, then **Delete** to confirm or **✕** to keep the post.
+
 ## [0.1.0-alpha.16] - 2026-12-20
 
 SDK pin moves to `dnsmesh-rs` `1d20c2e`.
