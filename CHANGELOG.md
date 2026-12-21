@@ -15,6 +15,16 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.19] - 2026-12-21
+
+### Fixed
+
+- You can now use the same name on two nodes, such as alkamod on
+  dmp.dnsmesh.io and alkamod on dnsmesh.pro. Before, creating the second one
+  failed at "Creating identity". Your existing identities are unchanged.
+- Restoring a backup or importing from the CLI under a new local name no
+  longer changes the name others see.
+
 ## [0.1.0-alpha.18] - 2026-12-21
 
 ### Changed
