@@ -15,6 +15,7 @@ const { activeIdentity } = await server.ssrLoadModule("/src/lib/stores/identity.
 const {
   wallFeed, wallPolicy, wallError, loadWall, postToWall, deleteFromWall,
   charCount, canPost, clearWall, wallLoaded, wallEmpty, wallDraft, wallConfirming, wallUnchecked,
+  wallShowsOnHome,
 } = await server.ssrLoadModule("/src/lib/stores/wall.ts");
 
 const policy = (o = {}) => ({
@@ -318,4 +319,21 @@ test("a late post clears the draft only if it is still the text that was sent", 
   wallDraft.set("second");
   assert.equal(await postToWall("second"), true);
   assert.equal(get(wallDraft), "");
+});
+
+test("the home screen shows the wall only once the node says it has one", async () => {
+  assert.equal(get(wallShowsOnHome), false, "nothing loaded yet");
+  await loadWall();
+  assert.equal(get(wallShowsOnHome), true, "an available wall, even an empty one");
+
+  clearWall();
+  assert.equal(get(wallShowsOnHome), false, "a lock or identity switch hides it");
+
+  api.wallFeed = async () => { throw { kind: "wall_unavailable", message: "no wall" }; };
+  await loadWall();
+  assert.equal(get(wallShowsOnHome), false, "a node without a wall");
+
+  api.wallFeed = async () => { throw { kind: "wall_unreachable", message: "down" }; };
+  await loadWall();
+  assert.equal(get(wallShowsOnHome), false, "a node that could not be reached");
 });

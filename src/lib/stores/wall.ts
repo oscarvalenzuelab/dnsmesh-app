@@ -20,6 +20,9 @@ export const wallEmpty = derived(
   ([loaded, policy, feed, unchecked]) =>
     loaded && policy?.available === true && feed.length === 0 && unchecked === 0,
 );
+/// The home screen shows the wall in place of its empty pane only once the
+/// node has said it has one; any other state keeps the pane empty.
+export const wallShowsOnHome = derived(wallPolicy, (policy) => policy?.available === true);
 /// The unsent post and the post awaiting a second Delete click. Both belong
 /// to the identity that was active when they were made, so a clear drops them.
 export const wallDraft = writable<string>("");

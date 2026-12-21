@@ -22,6 +22,8 @@
   import { requestCount } from "$lib/stores/groups";
   import GroupDetails from "$lib/components/GroupDetails.svelte";
   import NewGroup from "$lib/components/NewGroup.svelte";
+  import WallView from "$lib/components/WallView.svelte";
+  import { wallShowsOnHome } from "$lib/stores/wall";
   import {
     addressKey,
     conversations,
@@ -576,7 +578,13 @@
     // The page takes over, so do not hand focus back to the opener.
     pickerOpenerEl = null;
     closePicker();
-    void goto("/public");
+    // Beside the chat list the wall is the empty pane itself; on a narrow
+    // screen there is no such pane, so it opens as its own page.
+    if (isNarrow) {
+      void goto("/public");
+    } else {
+      switchTo(null);
+    }
   }
 
   function openNewGroup() {
@@ -783,11 +791,15 @@
     {#if showThread}
       <section class="thread-pane">
         {#if !activeConversation}
-          <div class="empty-thread">
+          <div class="empty-thread" class:has-wall={!isNarrow && $wallShowsOnHome}>
             {#if isNarrow}
               <button type="button" onclick={closeConversation}>Back to chats</button>
             {:else}
-              <p class="muted">Select a conversation to start chatting.</p>
+              <WallView>
+                {#snippet fallback()}
+                  <p class="muted">Select a conversation to start chatting.</p>
+                {/snippet}
+              </WallView>
             {/if}
           </div>
         {:else}
@@ -1362,6 +1374,11 @@
     align-items: center;
     justify-content: center;
     padding: 2rem;
+  }
+  .empty-thread.has-wall {
+    display: block;
+    overflow-y: auto;
+    padding: 1.25rem 1.5rem;
   }
   .empty-thread.inline {
     flex: 0 0 auto;
