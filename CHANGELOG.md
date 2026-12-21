@@ -15,6 +15,8 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.17] - 2026-12-21
+
 ### Changed
 
 - The public wall is now the home screen: with no chat open, the space
