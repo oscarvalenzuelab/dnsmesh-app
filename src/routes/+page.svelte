@@ -23,7 +23,7 @@
   import GroupDetails from "$lib/components/GroupDetails.svelte";
   import NewGroup from "$lib/components/NewGroup.svelte";
   import WallView from "$lib/components/WallView.svelte";
-  import { wallShowsOnHome } from "$lib/stores/wall";
+  import { loadWall, wallError, wallShowsOnHome } from "$lib/stores/wall";
   import {
     addressKey,
     conversations,
@@ -72,6 +72,47 @@
   // Responsive state — collapse to single-column under 560px so the
   // default 680px window keeps both columns visible.
   let isNarrow = $state<boolean>(false);
+  // What a narrow window shows when no chat is open: the chat list or the
+  // public wall. The bar at the bottom switches between them.
+  let narrowTab = $state<"chats" | "public">("chats");
+  const WALL_RETRY_MS = 60_000;
+
+  // Find out whether the node has a wall as soon as an identity is unlocked,
+  // so the wall row and the Public tab can appear before the wall is opened.
+  let wallCheckedFor: string | undefined;
+  $effect(() => {
+    const name = $activeIdentity?.username;
+    if (!name) {
+      wallCheckedFor = undefined;
+      return;
+    }
+    if (name !== wallCheckedFor) {
+      wallCheckedFor = name;
+      wallError.set(null);
+      void loadWall();
+    }
+  });
+  // A node that could not be reached is asked again every minute, so the
+  // wall row and the Public tab come back with it. A node that answered it
+  // has no wall is not asked again.
+  $effect(() => {
+    if (!$activeIdentity?.username || !$wallError) return;
+    const retry = setTimeout(() => {
+      wallError.set(null);
+      void loadWall();
+    }, WALL_RETRY_MS);
+    return () => clearTimeout(retry);
+  });
+  // A wall that went away takes the Public tab with it; the focus moves to
+  // Chats rather than being dropped with the button.
+  let chatsTabEl: HTMLButtonElement | undefined = $state();
+  $effect(() => {
+    if (!$wallShowsOnHome && narrowTab === "public") {
+      const hadFocus = document.activeElement?.closest(".tabbar") != null;
+      narrowTab = "chats";
+      if (hadFocus) tick().then(() => chatsTabEl?.focus());
+    }
+  });
   const NARROW_BREAKPOINT_PX = 560;
 
   let composerEl: HTMLTextAreaElement | undefined = $state();
@@ -269,6 +310,8 @@
     if (activeKey) drafts.set(draftKey(activeKey), draft);
     draft = (key && drafts.get(draftKey(key))) || "";
     activeKey = key;
+    // Back from a chat lands on the chat list.
+    if (key !== null) narrowTab = "chats";
     composerTurn += 1;
     replyTo = null;
     sendError = "";
@@ -574,18 +617,16 @@
     tick().then(() => opener?.focus());
   }
 
-  function openPublicWall() {
-    // The wall replaces the picker (as its own page on a narrow window, or in
-    // the pane beside the list), so focus does not go back to the opener.
-    pickerOpenerEl = null;
-    closePicker();
-    // Beside the chat list the wall is the empty pane itself; on a narrow
-    // screen there is no such pane, so it opens as its own page.
-    if (isNarrow) {
-      void goto("/public");
-    } else {
-      switchTo(null);
-    }
+  /// Close any open chat and show the wall: in the pane beside the list, or
+  /// on a narrow window in place of the list.
+  function showWall() {
+    switchTo(null);
+    narrowTab = "public";
+  }
+
+  function showChats() {
+    switchTo(null);
+    narrowTab = "chats";
   }
 
   function openNewGroup() {
@@ -688,8 +729,8 @@
     activeConversation?.group?.members.filter((m) => !m.has_left).length ?? 0,
   );
 
-  const showList = $derived(!isNarrow || activeKey === null);
-  const showThread = $derived(!isNarrow || activeKey !== null);
+  const showList = $derived(!isNarrow || (activeKey === null && narrowTab === "chats"));
+  const showThread = $derived(!isNarrow || activeKey !== null || narrowTab === "public");
 </script>
 
 {#if !$activeIdentity}
@@ -749,6 +790,17 @@
             Settings.
           </p>
         {/if}
+        {#if $wallShowsOnHome && !isNarrow}
+          <button
+            type="button"
+            class="conv-row wall-row"
+            class:active={activeKey === null}
+            onclick={showWall}
+          >
+            <span class="conv-label"><span aria-hidden="true">🌐</span> Public wall</span>
+            <span class="conv-preview">What everyone on your node is saying</span>
+          </button>
+        {/if}
         {#if $conversations.length === 0}
           <div class="empty-list">
             <p class="muted">No conversations yet.</p>
@@ -792,8 +844,13 @@
     {#if showThread}
       <section class="thread-pane">
         {#if !activeConversation}
-          <div class="empty-thread" class:has-wall={!isNarrow && $wallShowsOnHome}>
-            {#if isNarrow}
+          <div
+            class="empty-thread"
+            class:has-wall={$wallShowsOnHome && (!isNarrow || narrowTab === "public")}
+          >
+            {#if isNarrow && narrowTab === "public"}
+              <WallView />
+            {:else if isNarrow}
               <button type="button" onclick={closeConversation}>Back to chats</button>
             {:else}
               <WallView>
@@ -1039,6 +1096,27 @@
         {/if}
       </section>
     {/if}
+    {#if isNarrow && activeKey === null}
+      <nav class="tabbar" aria-label="Main">
+        {#if $wallShowsOnHome}
+          <button
+            type="button"
+            class:active={narrowTab === "public"}
+            aria-current={narrowTab === "public" ? "page" : undefined}
+            onclick={showWall}
+          ><span aria-hidden="true">🌐</span>Public</button>
+        {/if}
+        <button
+          type="button"
+          bind:this={chatsTabEl}
+          class:active={narrowTab === "chats"}
+          aria-current={narrowTab === "chats" ? "page" : undefined}
+          onclick={showChats}
+        ><span aria-hidden="true">💬</span>Chats</button>
+        <button type="button" onclick={openPicker}
+        ><span aria-hidden="true">✚</span>New</button>
+      </nav>
+    {/if}
   </div>
 
   {#if pickerOpen}
@@ -1065,11 +1143,6 @@
           class="new-group"
           onclick={openNewGroup}
         >👥 New group</button>
-        <button
-          type="button"
-          class="new-group"
-          onclick={openPublicWall}
-        >🌐 Public wall</button>
         <label class="search-label">
           <span>Search contacts</span>
           <input
@@ -1155,6 +1228,42 @@
   }
   .chat.narrow {
     grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .tabbar {
+    display: flex;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .tabbar button {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.1rem;
+    padding: 0.45rem 0.25rem;
+    min-height: 52px;
+    font-size: 12px;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    color: var(--muted-strong);
+  }
+  .tabbar button span {
+    font-size: 17px;
+    line-height: 1;
+  }
+  .tabbar button.active {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .conv-row.wall-row {
+    margin: 0.4rem 0.4rem 0;
+    width: calc(100% - 0.8rem);
+    min-height: 0;
+  }
+  .wall-row .conv-preview {
+    font-size: 12px;
   }
 
   .sidebar {

@@ -15,6 +15,18 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+### Changed
+
+- On a wide window, a **Public wall** row at the top of the chat list brings
+  the wall back from any open chat.
+- On a narrow window a bar at the bottom switches between **Public**,
+  **Chats** and **New**. Public shows only when your node has a wall.
+- Wall posts show a round picture with the author's first letter, the name
+  without the domain, the message, and a small line under it with the time,
+  where the post came from, and **Delete** on your own posts.
+- Public wall is no longer in the menu or the new-chat picker; the wall row
+  and the Public button replace them.
+
 ## [0.1.0-alpha.17] - 2026-12-21
 
 ### Changed
