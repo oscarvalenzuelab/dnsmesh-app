@@ -421,7 +421,9 @@ struct WallSession {
 
 impl WallSession {
     async fn of(state: &AppState, identity: &str) -> CommandResult<Self> {
-        let (client, username, domain) = {
+        // `identity` is the local key; the node knows the identity by its
+        // network name.
+        let (client, name, domain) = {
             let guard = state.active.read().await;
             let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
             if active.username != identity {
@@ -432,19 +434,19 @@ impl WallSession {
             }
             (
                 Arc::clone(&active.client),
-                active.username.clone(),
+                active.name.clone(),
                 active.domain.clone(),
             )
         };
         let publish = state
-            .load_identity_config(&username)
+            .load_identity_config(identity)
             .map_err(CommandError::from)?
             .publish
             .ok_or_else(|| CommandError::new("publish_unconfigured", UNCONFIGURED))?;
         Ok(Self {
             client,
-            address: format!("{username}@{}", normalize_zone(&domain)),
-            username,
+            address: format!("{name}@{}", normalize_zone(&domain)),
+            username: name,
             base_url: wall_base_url(&publish)?,
         })
     }

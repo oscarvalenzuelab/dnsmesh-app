@@ -304,10 +304,13 @@ fn do_import(args: ImportFromCliArgs, state: &AppState) -> CommandResult<ImportF
 
     // Register in the index but leave `active` untouched — the user
     // explicitly switches via the Identities page.
-    index.identities.push(IdentityIndexEntry {
-        username: final_username.clone(),
-        domain: cli.domain.trim().to_string(),
-    });
+    // An override only renames the identity on this device; the network
+    // still knows it by the CLI's name.
+    index.identities.push(IdentityIndexEntry::new(
+        final_username.clone(),
+        cli.domain.trim().to_string(),
+        cli.username.trim(),
+    ));
     state.save_index(&index).map_err(CommandError::from)?;
 
     Ok(ImportFromCliResult {
@@ -399,6 +402,7 @@ mod tests {
         idx.identities.push(IdentityIndexEntry {
             username: "alice".into(),
             domain: "old.local".into(),
+            name: None,
         });
         state.save_index(&idx).unwrap();
 
@@ -425,6 +429,7 @@ mod tests {
         idx.identities.push(IdentityIndexEntry {
             username: "alice".into(),
             domain: "old.local".into(),
+            name: None,
         });
         state.save_index(&idx).unwrap();
 
@@ -448,6 +453,9 @@ mod tests {
             .map(|e| e.username.as_str())
             .collect();
         assert_eq!(names, vec!["alice", "alice2"]);
+        // Renamed on this device only: the network still knows it as alice.
+        let idx = state.load_index().unwrap();
+        assert_eq!(idx.identities[1].network_name(), "alice");
     }
 
     #[test]

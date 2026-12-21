@@ -100,8 +100,26 @@ pub struct IdentityIndex {
 /// One row in the [`IdentityIndex`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdentityIndexEntry {
+    /// The key this identity is kept under on this device: its directory,
+    /// config, keyring entry, and what every command calls it.
     pub username: String,
     pub domain: String,
+    /// The name others see, when it differs from the key. The same name can
+    /// live on two nodes, so the second one is kept under `name@zone`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl IdentityIndexEntry {
+    pub fn new(username: String, domain: String, name: &str) -> Self {
+        let name = (name != username).then(|| name.to_string());
+        Self { username, domain, name }
+    }
+
+    /// The name published to the network.
+    pub fn network_name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.username)
+    }
 }
 
 /// On-disk shape of each identity's `config.yaml`. Mirrors the slice of
@@ -224,7 +242,10 @@ pub struct ActiveClient {
     /// Without this, `lock_identity` / `switch_identity` block behind
     /// an in-flight publish whenever the TSIG server is sluggish.
     pub client: Arc<DmpClient>,
+    /// The local key; see [`IdentityIndexEntry::username`].
     pub username: String,
+    /// The name others see; see [`IdentityIndexEntry::network_name`].
+    pub name: String,
     pub domain: String,
     pub publish_configured: bool,
     pub refreshable_reader: Arc<RefreshableReader>,
@@ -482,6 +503,7 @@ mod tests {
         idx.identities.push(IdentityIndexEntry {
             username: "alice".into(),
             domain: "mesh.local".into(),
+            name: None,
         });
         idx.active = Some("alice".into());
         state.save_index(&idx).unwrap();
