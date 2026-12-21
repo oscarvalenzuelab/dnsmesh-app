@@ -81,6 +81,24 @@
     if (when) node.focus();
   }
 
+  // `author` is user@domain: the name is shown big, the domain in the line
+  // under the post.
+  function nameOf(author: string): string {
+    const at = author.lastIndexOf("@");
+    return at > 0 ? author.slice(0, at) : author;
+  }
+  function domainOf(author: string): string {
+    const at = author.lastIndexOf("@");
+    return at > 0 ? author.slice(at + 1) : "";
+  }
+  // The same author always gets the same colour.
+  const AVATAR_COLOURS = ["#2563eb", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#16a34a", "#0d9488", "#4f46e5"];
+  function avatarColour(author: string): string {
+    let h = 0;
+    for (const ch of author) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+    return AVATAR_COLOURS[h % AVATAR_COLOURS.length];
+  }
+
   function relativeTime(ts: number): string {
     const secs = Math.max(0, Math.floor(Date.now() / 1000 - ts));
     if (secs < 60) return "just now";
@@ -165,46 +183,51 @@
         <ul class="feed">
           {#each $wallFeed as p (`${p.author}/${p.id}`)}
             <li class="post">
+              <span
+                class="avatar"
+                style:background={avatarColour(p.author)}
+                aria-hidden="true"
+              >{[...nameOf(p.author)][0]?.toUpperCase() ?? "?"}</span>
               <div class="post-body">
-                <div class="post-head">
-                  <span class="author">{p.author}</span>
-                  <span class="muted small">{relativeTime(p.ts)}</span>
-                </div>
+                <div class="author">{nameOf(p.author)}</div>
                 <p class="text">{p.text}</p>
-              </div>
-              {#if p.mine}
-                <div class="post-actions">
-                  {#if deleting === p.id}
-                    <span class="muted small">Deleting…</span>
-                  {:else if $wallConfirming === p.id}
-                    <button
-                      type="button"
-                      class="confirm"
-                      use:focusOnMount
-                      onclick={() => remove(p.id)}
-                    >Delete</button>
-                    <button
-                      type="button"
-                      class="icon"
-                      aria-label="Keep this post"
-                      title="Keep"
-                      onclick={() => {
-                        keptFrom = p.id;
-                        wallConfirming.set("");
-                      }}
-                    >✕</button>
-                  {:else}
-                    <button
-                      type="button"
-                      class="icon"
-                      aria-label="Delete this post"
-                      title="Delete"
-                      use:focusOnMount={keptFrom === p.id}
-                      onclick={() => remove(p.id)}
-                    >🗑</button>
+                <div class="post-meta">
+                  <span title={new Date(p.ts * 1000).toLocaleString()}>{relativeTime(p.ts)}</span>
+                  {#if domainOf(p.author)}
+                    <span>from {domainOf(p.author)}</span>
+                  {/if}
+                  {#if p.mine}
+                    {#if deleting === p.id}
+                      <span>Deleting…</span>
+                    {:else if $wallConfirming === p.id}
+                      <span class="confirm-q">Delete this post?</span>
+                      <button
+                        type="button"
+                        class="link danger-link"
+                        use:focusOnMount
+                        onclick={() => remove(p.id)}
+                      >Yes, delete</button>
+                      <button
+                        type="button"
+                        class="link"
+                        aria-label="Keep this post"
+                        onclick={() => {
+                          keptFrom = p.id;
+                          wallConfirming.set("");
+                        }}
+                      >Keep</button>
+                    {:else}
+                      <button
+                        type="button"
+                        class="link"
+                        aria-label="Delete this post"
+                        use:focusOnMount={keptFrom === p.id}
+                        onclick={() => remove(p.id)}
+                      >Delete</button>
+                    {/if}
                   {/if}
                 </div>
-              {/if}
+              </div>
             </li>
           {/each}
         </ul>
@@ -256,56 +279,63 @@
   }
   .post {
     display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.6rem 0.75rem;
+    align-items: flex-start;
+    gap: 0.7rem;
+    padding: 0.7rem 0.8rem;
     border: 1px solid var(--border, rgba(128, 128, 128, 0.3));
-    border-radius: 6px;
+    border-radius: 8px;
+  }
+  .avatar {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-weight: 700;
+    font-size: 17px;
   }
   .post-body {
     flex: 1;
     min-width: 0;
   }
-  .post-head {
-    display: flex;
-    gap: 0.6rem;
-    align-items: baseline;
-  }
   .author {
-    font-weight: 600;
+    font-weight: 700;
   }
   .text {
-    margin: 0.3rem 0 0;
+    margin: 0.2rem 0 0.35rem;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  .post-actions {
-    flex: none;
+  .post-meta {
     display: flex;
-    align-items: center;
-    gap: 0.25rem;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.15rem 0.6rem;
+    font-size: 12px;
+    color: var(--muted, #888);
   }
-  .post-actions button {
-    padding: 0.15rem 0.45rem;
-    font-size: 0.8rem;
-    line-height: 1.2;
-    min-height: 0;
-  }
-  .post-actions .icon {
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 999px;
-    opacity: 0.6;
-  }
-  .post-actions .icon:hover,
-  .post-actions .icon:focus-visible {
-    opacity: 1;
-    border-color: var(--border, rgba(128, 128, 128, 0.3));
-  }
-  .post-actions .confirm {
-    color: #fff;
-    background: var(--danger, #c0392b);
+  .link {
+    background: none;
     border: none;
-    border-radius: 999px;
+    padding: 0;
+    min-height: 0;
+    font: inherit;
+    color: var(--muted, #888);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .link:hover,
+  .link:focus-visible {
+    color: var(--text-strong, inherit);
+  }
+  .danger-link {
+    color: var(--danger, #c0392b);
+    font-weight: 600;
+  }
+  .confirm-q {
+    color: var(--text-strong, inherit);
   }
 </style>
