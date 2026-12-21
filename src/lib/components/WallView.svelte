@@ -303,6 +303,7 @@
   }
   .author {
     font-weight: 700;
+    overflow-wrap: anywhere;
   }
   .text {
     margin: 0.2rem 0 0.35rem;
@@ -316,6 +317,10 @@
     gap: 0.15rem 0.6rem;
     font-size: 12px;
     color: var(--muted, #888);
+    overflow-wrap: anywhere;
+  }
+  .post-meta > span {
+    min-width: 0;
   }
   .link {
     background: none;
