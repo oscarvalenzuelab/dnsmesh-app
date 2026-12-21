@@ -1,5 +1,7 @@
 # Public walls: design
 
+> Written before the build. The shipped code differs in places, for example the library keeps no identity cache and the app checks the node address on every use. The code and DNSMeshProtocol#246, dnsmesh-rs#48 and dnsmesh-app#68 are the record of what shipped.
+
 Issue: oscarvalenzuelab/DNSMeshProtocol#78. Spans three repos: DNSMeshProtocol (node),
 dnsmesh-rs (library), dnsmesh-app (desktop app).
 

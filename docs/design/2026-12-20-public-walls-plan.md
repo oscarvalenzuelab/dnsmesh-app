@@ -1,5 +1,7 @@
 # Public walls Implementation Plan
 
+> Written before the build. The shipped code differs in places, for example the library keeps no identity cache and the app checks the node address on every use. The code and DNSMeshProtocol#246, dnsmesh-rs#48 and dnsmesh-app#68 are the record of what shipped.
+
 
 **Goal:** Registered users post short signed public text to a wall; every node shows a feed of the whole (directly federated) network on its website and in the app.
 
