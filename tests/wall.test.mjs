@@ -321,7 +321,7 @@ test("a late post clears the draft only if it is still the text that was sent", 
   assert.equal(get(wallDraft), "");
 });
 
-test("the home screen shows the wall only once the node says it has one", async () => {
+test("wallShowsOnHome is true only while the last load found a wall", async () => {
   assert.equal(get(wallShowsOnHome), false, "nothing loaded yet");
   await loadWall();
   assert.equal(get(wallShowsOnHome), true, "an available wall, even an empty one");
@@ -329,11 +329,17 @@ test("the home screen shows the wall only once the node says it has one", async 
   clearWall();
   assert.equal(get(wallShowsOnHome), false, "a lock or identity switch hides it");
 
-  api.wallFeed = async () => { throw { kind: "wall_unavailable", message: "no wall" }; };
+  // Each failure follows a load that showed the wall, so the wall has to go.
   await loadWall();
-  assert.equal(get(wallShowsOnHome), false, "a node without a wall");
-
+  assert.equal(get(wallShowsOnHome), true);
   api.wallFeed = async () => { throw { kind: "wall_unreachable", message: "down" }; };
   await loadWall();
-  assert.equal(get(wallShowsOnHome), false, "a node that could not be reached");
+  assert.equal(get(wallShowsOnHome), false, "a node that stopped answering");
+
+  api.wallFeed = async () => feed([]);
+  await loadWall();
+  assert.equal(get(wallShowsOnHome), true);
+  api.wallFeed = async () => { throw { kind: "wall_unavailable", message: "no wall" }; };
+  await loadWall();
+  assert.equal(get(wallShowsOnHome), false, "a node that turned its wall off");
 });

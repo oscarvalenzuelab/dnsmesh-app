@@ -55,6 +55,7 @@
   }
 
   async function remove(id: string) {
+    keptFrom = "";
     if ($wallConfirming !== id) {
       wallConfirming.set(id);
       return;
@@ -66,6 +67,15 @@
     } finally {
       deleting = "";
     }
+  }
+
+  // The trash button is replaced by the confirm buttons and back again, so
+  // keyboard focus follows the swap instead of falling to the page.
+  // `keptFrom` is the post whose delete was just called off with ✕, so its
+  // trash button takes the focus back; no other trash button grabs it.
+  let keptFrom = $state<string>("");
+  function focusOnMount(node: HTMLElement, when: boolean = true) {
+    if (when) node.focus();
   }
 
   function relativeTime(ts: number): string {
@@ -167,6 +177,7 @@
                     <button
                       type="button"
                       class="confirm"
+                      use:focusOnMount
                       onclick={() => remove(p.id)}
                     >Delete</button>
                     <button
@@ -174,7 +185,10 @@
                       class="icon"
                       aria-label="Keep this post"
                       title="Keep"
-                      onclick={() => wallConfirming.set("")}
+                      onclick={() => {
+                        keptFrom = p.id;
+                        wallConfirming.set("");
+                      }}
                     >✕</button>
                   {:else}
                     <button
@@ -182,6 +196,7 @@
                       class="icon"
                       aria-label="Delete this post"
                       title="Delete"
+                      use:focusOnMount={keptFrom === p.id}
                       onclick={() => remove(p.id)}
                     >🗑</button>
                   {/if}
