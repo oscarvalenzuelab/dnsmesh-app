@@ -1,6 +1,5 @@
 # Public walls Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Registered users post short signed public text to a wall; every node shows a feed of the whole (directly federated) network on its website and in the app.
 
@@ -8,7 +7,7 @@
 
 **Tech Stack:** Python 3.10+ node (dnspython, sqlite3, stdlib http.server); Rust library (ed25519-dalek 2, tokio); Tauri 2 + Svelte app (reqwest 0.12).
 
-**Spec:** `docs/superpowers/specs/2026-12-20-public-walls-design.md` (this repo, branch `docs/78-public-walls-design`).
+**Spec:** `docs/design/2026-12-20-public-walls-design.md`.
 
 ## Global Constraints
 
