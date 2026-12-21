@@ -1234,10 +1234,14 @@ mod tests {
     fn a_key_with_the_wrong_zone_is_refused_not_created() {
         let idx = index_of(&[
             ("alkamod", "dmp.dnsmesh.io", None),
-            ("alkamod@dmp.dnsmesh.pro", "dmp.dnsmesh.pro", Some("alkamod")),
+            (
+                "alkamod@dmp.dnsmesh.pro",
+                "dmp.dnsmesh.pro",
+                Some("alkamod"),
+            ),
         ]);
-        let err = resolve_target(&idx, "alkamod@dmp.dnsmesh.pro", Some("dmp.dnsmesh.io"))
-            .unwrap_err();
+        let err =
+            resolve_target(&idx, "alkamod@dmp.dnsmesh.pro", Some("dmp.dnsmesh.io")).unwrap_err();
         assert_eq!(err.kind, "validation");
         let err = resolve_target(&idx, "bob@dmp.dnsmesh.io", Some("dmp.dnsmesh.io")).unwrap_err();
         assert_eq!(err.message, "a name cannot contain '@'");
