@@ -15,8 +15,7 @@ use std::sync::Arc;
 
 use crate::state::{
     ActiveClient, AppState, IdentityConfig, IdentityIndex, IdentityIndexEntry, PublishConfig,
-    RefreshableReader,
-    build_reader, build_writer, sanitize_username,
+    RefreshableReader, build_reader, build_writer, sanitize_username,
 };
 
 /// Length of the per-identity Argon2id salt we mint on first creation.
@@ -298,9 +297,11 @@ fn resolve_target(
             });
     };
     // The key itself, or the name others see, already in this zone.
-    if let Some(e) = index.identities.iter().find(|e| {
-        e.domain == zone && (e.username == requested || e.network_name() == requested)
-    }) {
+    if let Some(e) = index
+        .identities
+        .iter()
+        .find(|e| e.domain == zone && (e.username == requested || e.network_name() == requested))
+    {
         return Ok(of(e));
     }
     let key = if index.identities.iter().any(|e| e.username == requested) {
@@ -1159,7 +1160,11 @@ mod tests {
     fn same_name_same_node_reopens_it() {
         let idx = index_of(&[
             ("alkamod", "dmp.dnsmesh.io", None),
-            ("alkamod@dmp.dnsmesh.pro", "dmp.dnsmesh.pro", Some("alkamod")),
+            (
+                "alkamod@dmp.dnsmesh.pro",
+                "dmp.dnsmesh.pro",
+                Some("alkamod"),
+            ),
         ]);
         assert_eq!(
             resolve_target(&idx, "alkamod", Some("dmp.dnsmesh.io")).unwrap(),
@@ -1175,7 +1180,11 @@ mod tests {
     fn unlock_by_key_carries_the_network_name() {
         let idx = index_of(&[
             ("alkamod", "dmp.dnsmesh.io", None),
-            ("alkamod@dmp.dnsmesh.pro", "dmp.dnsmesh.pro", Some("alkamod")),
+            (
+                "alkamod@dmp.dnsmesh.pro",
+                "dmp.dnsmesh.pro",
+                Some("alkamod"),
+            ),
         ]);
         assert_eq!(
             resolve_target(&idx, "alkamod@dmp.dnsmesh.pro", None).unwrap(),
@@ -1191,7 +1200,11 @@ mod tests {
     fn key_with_its_own_zone_reopens_it() {
         let idx = index_of(&[
             ("alkamod", "dmp.dnsmesh.io", None),
-            ("alkamod@dmp.dnsmesh.pro", "dmp.dnsmesh.pro", Some("alkamod")),
+            (
+                "alkamod@dmp.dnsmesh.pro",
+                "dmp.dnsmesh.pro",
+                Some("alkamod"),
+            ),
         ]);
         assert_eq!(
             resolve_target(&idx, "alkamod@dmp.dnsmesh.pro", Some("dmp.dnsmesh.pro")).unwrap(),

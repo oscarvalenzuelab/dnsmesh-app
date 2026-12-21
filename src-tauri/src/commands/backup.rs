@@ -531,7 +531,10 @@ fn do_import(args: ImportArgs, state: &AppState) -> CommandResult<ImportResult> 
     // explicitly picks Switch on the Identities page when ready.
     // A new local key changes where the identity is kept, never the name
     // the network knows it by.
-    let network_name = meta.name.clone().unwrap_or_else(|| original_username.clone());
+    let network_name = meta
+        .name
+        .clone()
+        .unwrap_or_else(|| original_username.clone());
     index.identities.push(IdentityIndexEntry::new(
         final_username.clone(),
         meta.domain.clone(),

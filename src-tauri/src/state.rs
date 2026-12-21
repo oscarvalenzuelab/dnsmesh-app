@@ -113,7 +113,11 @@ pub struct IdentityIndexEntry {
 impl IdentityIndexEntry {
     pub fn new(username: String, domain: String, name: &str) -> Self {
         let name = (name != username).then(|| name.to_string());
-        Self { username, domain, name }
+        Self {
+            username,
+            domain,
+            name,
+        }
     }
 
     /// The name published to the network.
