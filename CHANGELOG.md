@@ -15,6 +15,8 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.18] - 2026-12-21
+
 ### Changed
 
 - On a wide window, a **Public wall** row at the top of the chat list brings
