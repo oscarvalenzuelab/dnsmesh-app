@@ -15,8 +15,9 @@ const { activeIdentity } = await server.ssrLoadModule("/src/lib/stores/identity.
 const {
   wallFeed, wallPolicy, wallError, loadWall, postToWall, deleteFromWall,
   charCount, canPost, clearWall, wallLoaded, wallEmpty, wallDraft, wallConfirming, wallUnchecked,
-  wallShowsOnHome,
+  wallShowsOnHome, isContact, withMention, contactFor,
 } = await server.ssrLoadModule("/src/lib/stores/wall.ts");
+const { contacts } = await server.ssrLoadModule("/src/lib/stores/contacts.ts");
 
 const policy = (o = {}) => ({
   available: true, posting: "open", allowed: true, max_chars: 280, daily_limit: 10, remaining: 5, ...o,
@@ -342,4 +343,58 @@ test("wallShowsOnHome is true only while the last load found a wall", async () =
   api.wallFeed = async () => { throw { kind: "wall_unavailable", message: "no wall" }; };
   await loadWall();
   assert.equal(get(wallShowsOnHome), false, "a node that turned its wall off");
+});
+
+const contact = (username, domain) => ({
+  username, domain, x25519_public_key_hex: "", ed25519_signing_public_key_hex: "",
+});
+
+test("isContact matches the whole address, any case", () => {
+  const list = [contact("bob", "b.test")];
+  assert.equal(isContact(list, "bob@b.test"), true);
+  assert.equal(isContact(list, "BOB@B.test"), true);
+  assert.equal(isContact(list, "bob@c.test"), false);
+  assert.equal(isContact([], "bob@b.test"), false);
+});
+
+test("withMention puts the author in front once", () => {
+  assert.equal(withMention("", "Bob@b.test"), "@bob@b.test ");
+  assert.equal(withMention("  hi", "bob@b.test"), "@bob@b.test hi");
+  assert.equal(withMention("@bob@b.test hi", "bob@b.test"), "@bob@b.test hi");
+});
+
+test("contactFor opens a contact without adding it again", async () => {
+  contacts.set([contact("bob", "b.test")]);
+  let added = 0;
+  api.fetchAndAddContact = async () => { added += 1; };
+  assert.equal(await contactFor("Bob@b.test"), "bob@b.test");
+  assert.equal(added, 0);
+});
+
+test("contactFor adds a stranger from DNS, then opens them", async () => {
+  contacts.set([]);
+  const asked = [];
+  api.fetchAndAddContact = async (a) => { asked.push(a); };
+  api.listContacts = async () => [contact("carol", "c.test")];
+  assert.equal(await contactFor("Carol@c.test"), "carol@c.test");
+  assert.deepEqual(asked, ["carol@c.test"]);
+  assert.equal(isContact(get(contacts), "carol@c.test"), true);
+});
+
+test("contactFor throws when the stranger cannot be added", async () => {
+  contacts.set([]);
+  api.fetchAndAddContact = async () => { throw { kind: "not_found", message: "no identity" }; };
+  await assert.rejects(contactFor("dan@d.test"));
+});
+
+test("contactFor opens nothing when the identity changed meanwhile", async () => {
+  contacts.set([]);
+  const h = held();
+  api.fetchAndAddContact = h.fn;
+  api.listContacts = async () => [contact("erin", "e.test")];
+  const result = contactFor("erin@e.test");
+  await h.started;
+  clearWall();
+  h.answer.resolve();
+  assert.equal(await result, null);
 });

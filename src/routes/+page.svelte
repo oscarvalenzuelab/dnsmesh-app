@@ -849,11 +849,11 @@
             class:has-wall={$wallShowsOnHome && (!isNarrow || narrowTab === "public")}
           >
             {#if isNarrow && narrowTab === "public"}
-              <WallView />
+              <WallView onMessage={(address) => void openConversation(address)} />
             {:else if isNarrow}
               <button type="button" onclick={closeConversation}>Back to chats</button>
             {:else}
-              <WallView>
+              <WallView onMessage={(address) => void openConversation(address)}>
                 {#snippet fallback()}
                   <p class="muted">Select a conversation to start chatting.</p>
                 {/snippet}
