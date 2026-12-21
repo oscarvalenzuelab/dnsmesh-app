@@ -335,6 +335,9 @@
                       >
                         <span class="menu-name">
                           {ident.name}@{ident.domain}
+                          {#if ident.username !== ident.name && ident.username !== `${ident.name}@${ident.domain}`}
+                            <span class="muted">(saved as {ident.username})</span>
+                          {/if}
                         </span>
                         {#if ident.is_active}
                           <span class="menu-tag pass">ACTIVE</span>

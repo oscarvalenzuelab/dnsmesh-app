@@ -1242,7 +1242,11 @@ mod tests {
         ]);
         let err =
             resolve_target(&idx, "alkamod@dmp.dnsmesh.pro", Some("dmp.dnsmesh.io")).unwrap_err();
-        assert_eq!(err.kind, "validation");
+        assert_eq!(
+            err.message,
+            "identity alkamod@dmp.dnsmesh.pro is registered under domain dmp.dnsmesh.pro \
+             but dmp.dnsmesh.io was supplied"
+        );
         let err = resolve_target(&idx, "bob@dmp.dnsmesh.io", Some("dmp.dnsmesh.io")).unwrap_err();
         assert_eq!(err.message, "a name cannot contain '@'");
     }

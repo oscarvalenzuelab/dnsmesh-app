@@ -919,7 +919,12 @@
       <tbody>
         {#each identities as ident (ident.username)}
           <tr>
-            <td>{ident.name}</td>
+            <td>
+              {ident.name}
+              {#if ident.username !== ident.name && ident.username !== `${ident.name}@${ident.domain}`}
+                <span class="muted">(saved as {ident.username})</span>
+              {/if}
+            </td>
             <td>{ident.domain}</td>
             <td>
               {#if ident.is_active}
