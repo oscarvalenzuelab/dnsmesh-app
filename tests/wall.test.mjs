@@ -327,7 +327,7 @@ test("wallShowsOnHome is true only while the last load found a wall", async () =
   assert.equal(get(wallShowsOnHome), true, "an available wall, even an empty one");
 
   clearWall();
-  assert.equal(get(wallShowsOnHome), false, "a lock or identity switch hides it");
+  assert.equal(get(wallShowsOnHome), false, "clearWall, which a lock or switch calls, hides it");
 
   // Each failure follows a load that showed the wall, so the wall has to go.
   await loadWall();

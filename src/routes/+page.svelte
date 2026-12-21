@@ -575,7 +575,8 @@
   }
 
   function openPublicWall() {
-    // The page takes over, so do not hand focus back to the opener.
+    // The wall replaces the picker (as its own page on a narrow window, or in
+    // the pane beside the list), so focus does not go back to the opener.
     pickerOpenerEl = null;
     closePicker();
     // Beside the chat list the wall is the empty pane itself; on a narrow

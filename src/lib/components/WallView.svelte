@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { onDestroy, type Snippet } from "svelte";
   import { activeIdentity } from "$lib/stores/identity";
   import {
     wallFeed,
@@ -74,6 +74,9 @@
   // `keptFrom` is the post whose delete was just called off with ✕, so its
   // trash button takes the focus back; no other trash button grabs it.
   let keptFrom = $state<string>("");
+  // A delete left half-confirmed must not come back armed, with the focus on
+  // Delete, the next time the wall is shown.
+  onDestroy(() => wallConfirming.set(""));
   function focusOnMount(node: HTMLElement, when: boolean = true) {
     if (when) node.focus();
   }
