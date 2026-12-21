@@ -162,10 +162,20 @@ export function isContact(list: ContactView[], author: string): boolean {
   return list.some((c) => `${c.username}@${c.domain}`.toLowerCase() === want);
 }
 
-/// The draft with the author mentioned at the front, once, for a public reply.
+/// The draft with the author mentioned at the front, for a public reply. A
+/// draft that already mentions them anywhere is left as it is.
 export function withMention(draft: string, author: string): string {
-  const mention = `@${author.toLowerCase()} `;
-  return draft.startsWith(mention) ? draft : mention + draft.trimStart();
+  const address = author.toLowerCase();
+  const mentioned = draft
+    .toLowerCase()
+    .split(/\s+/)
+    .some((word) => word === `@${address}`);
+  return mentioned ? draft : `@${address} ${draft.trimStart()}`;
+}
+
+/// Whether the wall still belongs to the identity a step started under.
+export function wallSession(): number {
+  return session;
 }
 
 /// The address to open a chat with the author of a post, adding them to
@@ -178,7 +188,11 @@ export async function contactFor(author: string): Promise<string | null> {
   await api.fetchAndAddContact(address);
   if (session !== start) return null;
   await refreshContacts();
-  return session === start ? address : null;
+  if (session !== start) return null;
+  if (!isContact(get(contacts), address)) {
+    throw new Error(`${address} was not added to your contacts.`);
+  }
+  return address;
 }
 
 export function clearWall(): void {

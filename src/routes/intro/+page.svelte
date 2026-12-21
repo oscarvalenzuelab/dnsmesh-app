@@ -207,8 +207,9 @@
     <h1>Requests</h1>
     <p class="subtitle">
       Messages from people who are not in your contacts yet. Each one is
-      really from the sender it names, but it waits here until you decide
-      whether to accept it. Groups made by people you don't know wait here
+      signed with its sender's key, so it was not changed on the way, but
+      nothing has checked that key against an address you trust. It waits
+      here until you decide. Groups made by people you don't know wait here
       too.
     </p>
     <button type="button" class="refresh" onclick={refresh} disabled={loading}>

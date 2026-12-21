@@ -20,6 +20,7 @@
     isContact,
     withMention,
     contactFor,
+    wallSession,
   } from "$lib/stores/wall";
 
   // With a fallback, the wall shows only once the node has answered that it
@@ -69,7 +70,14 @@
   // or messaged, and why the last such step failed (shown on that post).
   let cardFor = $state<string>("");
   let workingOn = $state<string>("");
+  let working = $state<"add" | "open" | "">("");
   let actionError = $state<{ post: string; text: string } | null>(null);
+  // None of it belongs to the next identity.
+  $effect(() => {
+    void $activeIdentity?.username;
+    cardFor = "";
+    actionError = null;
+  });
   let composerEl = $state<HTMLTextAreaElement | null>(null);
 
   function postKey(p: { author: string; id: string }): string {
@@ -84,18 +92,22 @@
   // Add the author to contacts if needed; with `open`, then open a chat.
   async function reachAuthor(key: string, author: string, open: boolean) {
     if (workingOn) return;
+    const start = wallSession();
     workingOn = key;
+    working = open ? "open" : "add";
     actionError = null;
     try {
       const address = await contactFor(author);
-      if (address && open) {
+      // Open nothing for an identity that is no longer the one clicked for.
+      if (address && open && wallSession() === start) {
         if (onMessage) onMessage(address);
         else void goto(`/?contact=${encodeURIComponent(address)}`);
       }
     } catch (err) {
-      actionError = { post: key, text: errorText(err) };
+      if (wallSession() === start) actionError = { post: key, text: errorText(err) };
     } finally {
       workingOn = "";
+      working = "";
     }
   }
 
@@ -277,7 +289,7 @@
                             type="button"
                             disabled={workingOn !== ""}
                             onclick={() => reachAuthor(postKey(p), p.author, false)}
-                          >{workingOn === postKey(p) ? "Adding…" : "Add to contacts"}</button>
+                          >{workingOn === postKey(p) && working === "add" ? "Adding…" : "Add to contacts"}</button>
                         {/if}
                         <button
                           type="button"
@@ -309,7 +321,7 @@
                       aria-label={`Reply to ${p.author} privately`}
                       disabled={workingOn !== ""}
                       onclick={() => reachAuthor(postKey(p), p.author, true)}
-                    >{workingOn === postKey(p) && cardFor !== postKey(p) ? "Opening…" : "Reply privately"}</button>
+                    >{workingOn === postKey(p) && working === "open" ? "Opening…" : "Reply privately"}</button>
                   {/if}
                   {#if p.mine}
                     {#if deleting === p.id}

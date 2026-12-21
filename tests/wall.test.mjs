@@ -361,6 +361,10 @@ test("withMention puts the author in front once", () => {
   assert.equal(withMention("", "Bob@b.test"), "@bob@b.test ");
   assert.equal(withMention("  hi", "bob@b.test"), "@bob@b.test hi");
   assert.equal(withMention("@bob@b.test hi", "bob@b.test"), "@bob@b.test hi");
+  // Already mentioned further in, or in other case: left alone.
+  assert.equal(withMention("@carol@c.test @Bob@b.test hi", "bob@b.test"), "@carol@c.test @Bob@b.test hi");
+  // A longer address that only starts the same is not a mention of bob.
+  assert.equal(withMention("@bob@b.test.evil hi", "bob@b.test"), "@bob@b.test @bob@b.test.evil hi");
 });
 
 test("contactFor opens a contact without adding it again", async () => {
@@ -384,7 +388,14 @@ test("contactFor adds a stranger from DNS, then opens them", async () => {
 test("contactFor throws when the stranger cannot be added", async () => {
   contacts.set([]);
   api.fetchAndAddContact = async () => { throw { kind: "not_found", message: "no identity" }; };
-  await assert.rejects(contactFor("dan@d.test"));
+  await assert.rejects(contactFor("dan@d.test"), { kind: "not_found", message: "no identity" });
+});
+
+test("contactFor throws when the add did not pin that author", async () => {
+  contacts.set([]);
+  api.fetchAndAddContact = async () => {};
+  api.listContacts = async () => [contact("someone", "else.test")];
+  await assert.rejects(contactFor("dan@d.test"), /dan@d.test was not added/);
 });
 
 test("contactFor opens nothing when the identity changed meanwhile", async () => {
