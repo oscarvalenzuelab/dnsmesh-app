@@ -44,6 +44,7 @@ fn probe_username() -> String {
 /// Identities page performs, with the same arguments.
 #[tokio::test]
 #[ignore = "hits the public network and publishes real DNS records"]
+#[allow(clippy::too_many_lines)] // one linear flow, stage by stage
 async fn desktop_create_register_publish_flow() {
     let dir = tempfile::tempdir().unwrap();
     let app = app_with_root(dir.path());
@@ -113,6 +114,7 @@ async fn desktop_create_register_publish_flow() {
                 tsig_algorithm: registered.algorithm.clone(),
                 tsig_secret_path: String::new(),
                 tsig_secret_base64: Some(registered.secret_base64.clone()),
+                endpoint: Some(registered.endpoint.clone()),
             }),
             resolvers: None,
             claim_via: None,
@@ -122,6 +124,11 @@ async fn desktop_create_register_publish_flow() {
     .await
     .expect("stage 3: wiring the publish block");
     assert!(cfg.publish.is_some(), "publish block should be persisted");
+    assert_eq!(
+        cfg.publish.as_ref().and_then(|p| p.endpoint.as_deref()),
+        Some(registered.endpoint.as_str()),
+        "the node's address should be saved with the publish block",
+    );
 
     // Stage 4: the page re-unlocks so the new writer takes effect.
     init_or_unlock(

@@ -20,6 +20,7 @@
     type KnownNodeStatus,
     type RegisteredTsig,
   } from "$lib/api";
+  import { registeredPublish } from "$lib/publishConfig";
 
   let identities = $state<IdentitySummary[]>([]);
   let busy = $state<boolean>(false);
@@ -534,13 +535,7 @@
       try {
         await api.updatePublishConfig({
           username: result.username,
-          publish: {
-            zone: registered.dns_zone || result.domain,
-            server: `${registered.dns_server}:53`,
-            tsig_key_name: registered.key_name,
-            tsig_algorithm: registered.algorithm,
-            tsig_secret_base64: registered.secret_base64,
-          },
+          publish: registeredPublish(registered, result.domain),
           resolvers: null,
         });
         // Re-unlock transparently with the still-in-scope passphrase.

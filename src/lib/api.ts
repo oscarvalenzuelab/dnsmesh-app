@@ -106,12 +106,39 @@ export interface RefreshPrekeysResult {
   published: number;
 }
 
+export interface WallPolicyView {
+  /** False on a node without walls. */
+  available: boolean;
+  posting: string;
+  allowed: boolean | null;
+  max_chars: number;
+  daily_limit: number;
+  remaining: number | null;
+}
+
+export interface WallPostView {
+  id: string;
+  author: string;
+  origin: string;
+  ts: number;
+  text: string;
+  mine: boolean;
+}
+
+/** The checked feed; `unchecked` rows could not be checked and are left out. */
+export interface WallFeedView {
+  posts: WallPostView[];
+  unchecked: number;
+}
+
 export interface PublishConfigView {
   zone: string;
   server: string;
   tsig_key_name: string;
   tsig_algorithm: string;
   tsig_secret_path: string;
+  /** The node's HTTP address, when saved. */
+  endpoint?: string | null;
 }
 
 export interface IdentityConfigView {
@@ -140,6 +167,8 @@ export interface UpdatePublishArgs {
      */
     tsig_secret_path?: string;
     tsig_secret_base64?: string | null;
+    /** The node's HTTP address. Left out, the saved one is kept. */
+    endpoint?: string | null;
   } | null;
   resolvers?: string[] | null;
   /**
@@ -214,6 +243,16 @@ export const api = {
     }),
   receiveMessages: (): Promise<ReceiveMessagesResult> =>
     invoke("receive_messages"),
+
+  // public wall. `identity` is who the user is acting as.
+  wallPolicy: (identity: string): Promise<WallPolicyView> =>
+    invoke("wall_policy", { identity }),
+  wallFeed: (identity: string): Promise<WallFeedView> =>
+    invoke("wall_feed", { identity }),
+  wallPost: (identity: string, text: string): Promise<WallPostView> =>
+    invoke("wall_post", { identity, text }),
+  wallDelete: (identity: string, id: string): Promise<void> =>
+    invoke("wall_delete", { identity, id }),
 
   // groups. `identity` is who the user is acting as, as for `sendMessage`.
   groupsList: (identity: string): Promise<GroupView[]> =>
@@ -555,6 +594,8 @@ export interface RegisteredTsig {
   dns_zone: string;
   dns_server: string;
   expires_at: number | null;
+  /** The node's HTTP address, to save as `publish.endpoint`. */
+  endpoint: string;
 }
 
 // --- Identity publish status ---------------------------------------------

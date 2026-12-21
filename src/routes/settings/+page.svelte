@@ -150,6 +150,7 @@
     // in-memory secret so a reload after a successful save can't
     // accidentally re-use it.
     pendingSecretBase64 = "";
+    pendingEndpoint = "";
     registerSuccess = "";
     resolversText = (cfg?.resolvers ?? []).join("\n");
     claimViaText = (cfg?.claim_via ?? []).join("\n");
@@ -257,6 +258,7 @@
       // Stash the base64 secret on the form via a hidden field so
       // `save()` can forward it to the host as `tsig_secret_base64`.
       pendingSecretBase64 = result.secret_base64;
+      pendingEndpoint = result.endpoint;
       tsigSecretPath = "(will be written to <identity>/tsig.key on Save)";
       registerSuccess = `REGISTERED with ${topDiscovered.endpoint}. TSIG key ${result.key_name} ready. Click Save to materialise.`;
       registerPassphrase = "";
@@ -271,6 +273,7 @@
   // Set on `registerWithNode` success, consumed by `save()`. Cleared on
   // subsequent loads so a stale secret can't be re-submitted.
   let pendingSecretBase64 = $state<string>("");
+  let pendingEndpoint = $state<string>("");
 
   // Backup export. Archive contains every secret the identity needs to
   // send and receive; the UI warns and the user owns vault storage.
@@ -360,6 +363,7 @@
               tsig_key_name: tsigKeyName.trim(),
               tsig_algorithm: tsigAlgorithm.trim(),
               tsig_secret_base64: pendingSecretBase64,
+              endpoint: pendingEndpoint || null,
             }
           : {
               zone: zone.trim(),

@@ -17,3 +17,4 @@ pub mod intro;
 pub mod messaging;
 pub mod nodes;
 pub mod sent;
+pub mod wall;
