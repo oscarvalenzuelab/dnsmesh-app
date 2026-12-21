@@ -15,6 +15,23 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.20] - 2026-12-21
+
+### Added
+
+- On someone else's wall post, click their name or picture to add them to
+  your contacts or message them. Each post also has **Reply on wall** and
+  **Reply privately**.
+
+### Changed
+
+- **Intros** are now called **Requests**.
+
+### Fixed
+
+- Wall posts longer than about 25 characters failed with "Your node did not
+  accept this post". Long records are now split the way DNS requires.
+
 ## [0.1.0-alpha.19] - 2026-12-21
 
 ### Fixed
