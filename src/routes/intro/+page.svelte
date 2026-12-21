@@ -94,7 +94,7 @@
       if (!delivered) {
         setRowError(
           intro.intro_id,
-          "intro already taken (another window may have accepted it)",
+          "request already handled (another window may have accepted it)",
         );
         await refresh();
         return;
@@ -142,7 +142,7 @@
       const delivered = await api.introTrust(intro_id, trimmed);
       if (get(activeIdentity)?.username !== identityAtStart) return;
       if (!delivered) {
-        setRowError(intro_id, "intro already taken");
+        setRowError(intro_id, "request already handled");
         await refresh();
         return;
       }
@@ -204,13 +204,12 @@
 
 <section class="intro-page">
   <header>
-    <h1>Intros</h1>
+    <h1>Requests</h1>
     <p class="subtitle">
-      First-contact messages from senders you haven't pinned yet.
-      Each row decrypted cleanly — the sender's
-      Ed25519 signing key authenticated them — but you haven't told
-      this device to trust them, so the message is held here until you
-      decide. Groups made by people you don't know wait here too.
+      Messages from people who are not in your contacts yet. Each one is
+      really from the sender it names, but it waits here until you decide
+      whether to accept it. Groups made by people you don't know wait here
+      too.
     </p>
     <button type="button" class="refresh" onclick={refresh} disabled={loading}>
       {loading ? "Loading…" : "Refresh"}
@@ -222,9 +221,9 @@
   {/if}
 
   {#if !$activeIdentity}
-    <p class="empty">Unlock an identity to see pending intros.</p>
+    <p class="empty">Unlock an identity to see pending requests.</p>
   {:else if $intros.length === 0 && $groupInvites.length === 0 && !loading}
-    <p class="empty">No pending intros.</p>
+    <p class="empty">No pending requests.</p>
   {:else}
     <ul class="intro-list">
       {#each $groupInvites as group (group.group_id_hex)}
