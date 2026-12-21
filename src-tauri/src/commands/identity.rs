@@ -416,8 +416,8 @@ async fn unlock(args: InitOrUnlockArgs, state: &AppState) -> CommandResult<Ident
         .load_identity_config(&username)
         .map_err(CommandError::from)?;
 
-    let kdf_salt = ensure_kdf_salt(&mut cfg, &state, &username)?;
-    ensure_default_claim_via(&mut cfg, &state, &username, &domain)?;
+    let kdf_salt = ensure_kdf_salt(&mut cfg, state, &username)?;
+    ensure_default_claim_via(&mut cfg, state, &username, &domain)?;
 
     // Authenticate the passphrase before anything opens the database.
     //
@@ -449,7 +449,7 @@ async fn unlock(args: InitOrUnlockArgs, state: &AppState) -> CommandResult<Ident
     )?;
 
     let tsig_secret = resolve_tsig_secret(
-        &state,
+        state,
         &username,
         cfg.publish.as_ref(),
         precheck_storage_key.as_ref(),
@@ -1245,8 +1245,7 @@ mod tests {
 
     #[tokio::test]
     async fn second_identity_with_a_taken_name_publishes_that_name() {
-        let dir = TempDir::new().unwrap();
-        let state = AppState::new(dir.path().to_path_buf());
+        let (state, _dir) = make_test_state();
         unlock(create("alkamod", "dmp.dnsmesh.io"), &state)
             .await
             .unwrap();
@@ -1275,7 +1274,11 @@ mod tests {
         again.domain = None;
         let first = unlock(again, &state).await.unwrap();
         assert_eq!(
-            (first.username.as_str(), first.name.as_str(), first.domain.as_str()),
+            (
+                first.username.as_str(),
+                first.name.as_str(),
+                first.domain.as_str()
+            ),
             ("alkamod", "alkamod", "dmp.dnsmesh.io"),
         );
     }
