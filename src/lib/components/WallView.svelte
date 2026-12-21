@@ -77,6 +77,8 @@
     void $activeIdentity?.username;
     cardFor = "";
     actionError = null;
+    workingOn = "";
+    working = "";
   });
   let composerEl = $state<HTMLTextAreaElement | null>(null);
 
@@ -106,8 +108,11 @@
     } catch (err) {
       if (wallSession() === start) actionError = { post: key, text: errorText(err) };
     } finally {
-      workingOn = "";
-      working = "";
+      // A newer identity may have started its own step meanwhile.
+      if (wallSession() === start) {
+        workingOn = "";
+        working = "";
+      }
     }
   }
 

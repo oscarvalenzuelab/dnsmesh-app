@@ -365,6 +365,8 @@ test("withMention puts the author in front once", () => {
   assert.equal(withMention("@carol@c.test @Bob@b.test hi", "bob@b.test"), "@carol@c.test @Bob@b.test hi");
   // A longer address that only starts the same is not a mention of bob.
   assert.equal(withMention("@bob@b.test.evil hi", "bob@b.test"), "@bob@b.test @bob@b.test.evil hi");
+  // Punctuation after a mention still counts as the mention.
+  assert.equal(withMention("Thanks @bob@b.test!", "bob@b.test"), "Thanks @bob@b.test!");
 });
 
 test("contactFor opens a contact without adding it again", async () => {
@@ -398,7 +400,7 @@ test("contactFor throws when the add did not pin that author", async () => {
   await assert.rejects(contactFor("dan@d.test"), /dan@d.test was not added/);
 });
 
-test("contactFor opens nothing when the identity changed meanwhile", async () => {
+test("contactFor answers null when the wall was cleared meanwhile", async () => {
   contacts.set([]);
   const h = held();
   api.fetchAndAddContact = h.fn;

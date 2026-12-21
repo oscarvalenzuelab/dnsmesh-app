@@ -169,7 +169,7 @@ export function withMention(draft: string, author: string): string {
   const mentioned = draft
     .toLowerCase()
     .split(/\s+/)
-    .some((word) => word === `@${address}`);
+    .some((word) => word.replace(/[.,!?;:)\]}'"]+$/, "") === `@${address}`);
   return mentioned ? draft : `@${address} ${draft.trimStart()}`;
 }
 
