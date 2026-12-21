@@ -270,11 +270,13 @@ struct Target {
 
 /// Settle which identity `requested` means.
 ///
-/// Without a zone, `requested` is a local key and must already exist. With a
-/// zone, it is the name to use there: an identity already holding that name
-/// in that zone is reopened, and a new one is created otherwise. The same
-/// name in another zone is a different identity, so when the bare name is
-/// already a key the new one is kept under `name@zone`.
+/// A network name never contains `@`, so a request that does is a local key
+/// and only ever reopens. Without a zone, `requested` is a local key and must
+/// already exist. With a zone and no `@`, it is the name to use there: the
+/// identity already holding that name in that zone is reopened, and a new one
+/// is created otherwise. The same name in another zone is a different
+/// identity, so when the bare name is already a key the new one is kept under
+/// `name@zone`.
 fn resolve_target(
     index: &IdentityIndex,
     requested: &str,
@@ -286,36 +288,50 @@ fn resolve_target(
         domain: e.domain.clone(),
     };
     let zone = supplied.map(str::trim).filter(|d| !d.is_empty());
-    let Some(zone) = zone else {
-        return index
-            .identities
-            .iter()
-            .find(|e| e.username == requested)
-            .map(of)
-            .ok_or_else(|| {
-                CommandError::new("validation", "domain is required to create a new identity")
-            });
+    let same_zone = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let by_key = index.identities.iter().find(|e| e.username == requested);
+
+    let Some(zone) = zone.filter(|_| !requested.contains('@')) else {
+        let e = by_key.ok_or_else(|| match zone {
+            Some(_) => CommandError::new("validation", "a name cannot contain '@'"),
+            None => CommandError::new("validation", "domain is required to create a new identity"),
+        })?;
+        if let Some(zone) = zone
+            && !same_zone(zone, &e.domain)
+        {
+            return Err(CommandError::new(
+                "validation",
+                format!(
+                    "identity {} is registered under domain {} but {} was supplied",
+                    requested, e.domain, zone
+                ),
+            ));
+        }
+        return Ok(of(e));
     };
-    // The key itself, or the name others see, already in this zone.
+
     if let Some(e) = index
         .identities
         .iter()
-        .find(|e| e.domain == zone && (e.username == requested || e.network_name() == requested))
+        .find(|e| e.network_name() == requested && same_zone(&e.domain, zone))
     {
         return Ok(of(e));
     }
-    let key = if index.identities.iter().any(|e| e.username == requested) {
+    let key = if by_key.is_some() {
         sanitize_username(&format!("{requested}@{zone}"))?
     } else {
         requested.to_string()
     };
     if let Some(e) = index.identities.iter().find(|e| e.username == key) {
-        // Only a key typed by hand as `name@zone` for another zone gets here.
+        // `name@zone` is taken by an identity whose own name is something else,
+        // which only a hand-renamed import can produce.
         return Err(CommandError::new(
             "validation",
             format!(
-                "identity {} is registered under domain {} but {} was supplied",
-                key, e.domain, zone
+                "{} is already used on this device by {}@{}",
+                key,
+                e.network_name(),
+                e.domain
             ),
         ));
     }
@@ -1196,6 +1212,42 @@ mod tests {
         );
         assert_eq!(
             resolve_target(&idx, "alkamod", None).unwrap(),
+            target("alkamod", "alkamod", "dmp.dnsmesh.io"),
+        );
+    }
+
+    #[test]
+    fn a_renamed_import_does_not_take_a_new_name() {
+        // alice imported under the local key alice2.
+        let idx = index_of(&[("alice2", "z.example", Some("alice"))]);
+        assert_eq!(
+            resolve_target(&idx, "alice2", Some("z.example")).unwrap(),
+            target("alice2@z.example", "alice2", "z.example"),
+        );
+        assert_eq!(
+            resolve_target(&idx, "alice", Some("z.example")).unwrap(),
+            target("alice2", "alice", "z.example"),
+        );
+    }
+
+    #[test]
+    fn a_key_with_the_wrong_zone_is_refused_not_created() {
+        let idx = index_of(&[
+            ("alkamod", "dmp.dnsmesh.io", None),
+            ("alkamod@dmp.dnsmesh.pro", "dmp.dnsmesh.pro", Some("alkamod")),
+        ]);
+        let err = resolve_target(&idx, "alkamod@dmp.dnsmesh.pro", Some("dmp.dnsmesh.io"))
+            .unwrap_err();
+        assert_eq!(err.kind, "validation");
+        let err = resolve_target(&idx, "bob@dmp.dnsmesh.io", Some("dmp.dnsmesh.io")).unwrap_err();
+        assert_eq!(err.message, "a name cannot contain '@'");
+    }
+
+    #[test]
+    fn zone_case_does_not_make_a_new_identity() {
+        let idx = index_of(&[("alkamod", "dmp.dnsmesh.io", None)]);
+        assert_eq!(
+            resolve_target(&idx, "alkamod", Some("DMP.dnsmesh.IO")).unwrap(),
             target("alkamod", "alkamod", "dmp.dnsmesh.io"),
         );
     }
