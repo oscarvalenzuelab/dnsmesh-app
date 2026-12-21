@@ -52,7 +52,11 @@ export function isCommandError(value: unknown): value is CommandError {
 // --- Identity -------------------------------------------------------------
 
 export interface IdentityInfo {
+  /** Local key every command takes. */
   username: string;
+  /** The name others see. Differs from `username` only for a second
+   *  identity using a name that is already taken on this device. */
+  name: string;
   domain: string;
   user_id_hex: string;
   x25519_public_key_hex: string;
@@ -61,7 +65,10 @@ export interface IdentityInfo {
 }
 
 export interface IdentitySummary {
+  /** Local key every command takes. */
   username: string;
+  /** The name others see. */
+  name: string;
   domain: string;
   is_active: boolean;
 }

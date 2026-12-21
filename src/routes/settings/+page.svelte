@@ -246,7 +246,7 @@
     try {
       const result = await api.registerTsig({
         endpoint: topDiscovered.endpoint,
-        subject: `${$activeIdentity.username}@${$activeIdentity.domain}`,
+        subject: `${$activeIdentity.name}@${$activeIdentity.domain}`,
         passphrase: registerPassphrase,
       });
       // Auto-fill the publish form; Save materialises the secret to disk.

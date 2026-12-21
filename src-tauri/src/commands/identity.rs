@@ -14,8 +14,8 @@ use crate::error::{CommandError, CommandResult};
 use std::sync::Arc;
 
 use crate::state::{
-    ActiveClient, AppState, IdentityConfig, IdentityIndexEntry, PublishConfig, RefreshableReader,
-    build_reader, build_writer, sanitize_username,
+    ActiveClient, AppState, IdentityConfig, IdentityIndex, IdentityIndexEntry, PublishConfig,
+    RefreshableReader, build_reader, build_writer, sanitize_username,
 };
 
 /// Length of the per-identity Argon2id salt we mint on first creation.
@@ -115,7 +115,11 @@ fn ensure_kdf_salt(
 /// no TSIG block is wired.
 #[derive(Debug, Clone, Serialize)]
 pub struct IdentityInfo {
+    /// Local key every command takes.
     pub username: String,
+    /// The name others see. Differs from `username` only for a second
+    /// identity using a name that is already a key here.
+    pub name: String,
     pub domain: String,
     pub user_id_hex: String,
     pub x25519_public_key_hex: String,
@@ -127,6 +131,7 @@ impl IdentityInfo {
     fn from_active(active: &ActiveClient) -> Self {
         Self {
             username: active.username.clone(),
+            name: active.name.clone(),
             domain: active.domain.clone(),
             user_id_hex: hex::encode(active.client.user_id()),
             x25519_public_key_hex: active.client.x25519_public_key_hex(),
@@ -253,30 +258,88 @@ fn enforce_verifier(
     }
 }
 
-/// Settle which mesh zone this unlock is for.
+/// Which identity an unlock is for, and under what names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Target {
+    /// Local key: directory, config, keyring entry, index entry.
+    key: String,
+    /// The name published to the network.
+    name: String,
+    domain: String,
+}
+
+/// Settle which identity `requested` means.
 ///
-/// A registered identity's zone wins and cannot be contradicted; a new one
-/// must be given a zone explicitly.
-fn resolve_domain(
-    username: &str,
-    existing: Option<&IdentityIndexEntry>,
+/// A network name never contains `@`, so a request that does is a local key
+/// and only ever reopens. Without a zone, `requested` is a local key and must
+/// already exist. With a zone and no `@`, it is the name to use there: the
+/// identity already holding that name in that zone is reopened, and a new one
+/// is created otherwise. The same name in another zone is a different
+/// identity, so when the bare name is already a key the new one is kept under
+/// `name@zone`.
+fn resolve_target(
+    index: &IdentityIndex,
+    requested: &str,
     supplied: Option<&str>,
-) -> CommandResult<String> {
-    match (existing, supplied) {
-        (Some(entry), Some(d)) if d.trim() != entry.domain => Err(CommandError::new(
+) -> CommandResult<Target> {
+    let of = |e: &IdentityIndexEntry| Target {
+        key: e.username.clone(),
+        name: e.network_name().to_string(),
+        domain: e.domain.clone(),
+    };
+    let zone = supplied.map(str::trim).filter(|d| !d.is_empty());
+    let same_zone = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let by_key = index.identities.iter().find(|e| e.username == requested);
+
+    let Some(zone) = zone.filter(|_| !requested.contains('@')) else {
+        let e = by_key.ok_or_else(|| match zone {
+            Some(_) => CommandError::new("validation", "a name cannot contain '@'"),
+            None => CommandError::new("validation", "domain is required to create a new identity"),
+        })?;
+        if let Some(zone) = zone
+            && !same_zone(zone, &e.domain)
+        {
+            return Err(CommandError::new(
+                "validation",
+                format!(
+                    "identity {} is registered under domain {} but {} was supplied",
+                    requested, e.domain, zone
+                ),
+            ));
+        }
+        return Ok(of(e));
+    };
+
+    if let Some(e) = index
+        .identities
+        .iter()
+        .find(|e| e.network_name() == requested && same_zone(&e.domain, zone))
+    {
+        return Ok(of(e));
+    }
+    let key = if by_key.is_some() {
+        sanitize_username(&format!("{requested}@{zone}"))?
+    } else {
+        requested.to_string()
+    };
+    if let Some(e) = index.identities.iter().find(|e| e.username == key) {
+        // `name@zone` is taken by an identity whose own name is something else,
+        // which only a hand-renamed import can produce.
+        return Err(CommandError::new(
             "validation",
             format!(
-                "identity {} is registered under domain {} but {} was supplied",
-                username, entry.domain, d
+                "{} is already used on this device by {}@{}",
+                key,
+                e.network_name(),
+                e.domain
             ),
-        )),
-        (Some(entry), _) => Ok(entry.domain.clone()),
-        (None, Some(d)) if !d.trim().is_empty() => Ok(d.trim().to_string()),
-        (None, _) => Err(CommandError::new(
-            "validation",
-            "domain is required to create a new identity",
-        )),
+        ));
     }
+    Ok(Target {
+        key,
+        name: requested.to_string(),
+        domain: zone.to_string(),
+    })
 }
 
 /// Fetch this identity's TSIG secret, if publishing is configured.
@@ -337,7 +400,11 @@ pub async fn init_or_unlock(
     args: InitOrUnlockArgs,
     state: State<'_, AppState>,
 ) -> CommandResult<IdentityInfo> {
-    let username = sanitize_username(&args.username)?;
+    unlock(args, &state).await
+}
+
+async fn unlock(args: InitOrUnlockArgs, state: &AppState) -> CommandResult<IdentityInfo> {
+    let requested = sanitize_username(&args.username)?;
     if args.passphrase.is_empty() {
         return Err(CommandError::new(
             "validation",
@@ -346,8 +413,11 @@ pub async fn init_or_unlock(
     }
 
     let mut index = state.load_index().map_err(CommandError::from)?;
-    let existing = index.identities.iter().find(|e| e.username == username);
-    let domain = resolve_domain(&username, existing, args.domain.as_deref())?;
+    let Target {
+        key: username,
+        name,
+        domain,
+    } = resolve_target(&index, &requested, args.domain.as_deref())?;
 
     // Materialise the per-identity directory before we open sqlite.
     let dir = state.identity_dir(&username);
@@ -362,8 +432,8 @@ pub async fn init_or_unlock(
         .load_identity_config(&username)
         .map_err(CommandError::from)?;
 
-    let kdf_salt = ensure_kdf_salt(&mut cfg, &state, &username)?;
-    ensure_default_claim_via(&mut cfg, &state, &username, &domain)?;
+    let kdf_salt = ensure_kdf_salt(&mut cfg, state, &username)?;
+    ensure_default_claim_via(&mut cfg, state, &username, &domain)?;
 
     // Authenticate the passphrase before anything opens the database.
     //
@@ -395,7 +465,7 @@ pub async fn init_or_unlock(
     )?;
 
     let tsig_secret = resolve_tsig_secret(
-        &state,
+        state,
         &username,
         cfg.publish.as_ref(),
         precheck_storage_key.as_ref(),
@@ -407,7 +477,7 @@ pub async fn init_or_unlock(
         build_writer(cfg.publish.as_ref(), tsig_secret).map_err(CommandError::from)?;
 
     let client_cfg = DmpClientConfig {
-        username: username.clone(),
+        username: name.clone(),
         passphrase: args.passphrase,
         domain: domain.clone(),
         kdf_salt: Some(kdf_salt),
@@ -453,6 +523,7 @@ pub async fn init_or_unlock(
     let active = ActiveClient {
         client: Arc::new(client),
         username: username.clone(),
+        name: name.clone(),
         domain: domain.clone(),
         publish_configured,
         refreshable_reader,
@@ -460,10 +531,11 @@ pub async fn init_or_unlock(
     };
 
     if !index.identities.iter().any(|e| e.username == username) {
-        index.identities.push(IdentityIndexEntry {
-            username: username.clone(),
-            domain: domain.clone(),
-        });
+        index.identities.push(IdentityIndexEntry::new(
+            username.clone(),
+            domain.clone(),
+            &name,
+        ));
     }
     index.active = Some(username.clone());
     state.save_index(&index).map_err(CommandError::from)?;
@@ -547,7 +619,10 @@ pub async fn refresh_prekeys(
 /// One row in [`list_identities`].
 #[derive(Debug, Clone, Serialize)]
 pub struct IdentitySummary {
+    /// Local key every command takes.
     pub username: String,
+    /// The name others see.
+    pub name: String,
     pub domain: String,
     /// True iff this identity is currently unlocked in memory. NOT a
     /// function of the on-disk `index.active` hint, which survives a
@@ -571,6 +646,7 @@ pub async fn list_identities(state: State<'_, AppState>) -> CommandResult<Vec<Id
         .iter()
         .map(|entry| IdentitySummary {
             username: entry.username.clone(),
+            name: entry.network_name().to_string(),
             domain: entry.domain.clone(),
             is_active: Some(&entry.username) == active.as_ref(),
         })
@@ -1069,11 +1145,222 @@ mod tests {
         assert_eq!(given.endpoint.as_deref(), Some("https://new.example.com"));
     }
 
+    fn index_of(entries: &[(&str, &str, Option<&str>)]) -> IdentityIndex {
+        IdentityIndex {
+            active: None,
+            identities: entries
+                .iter()
+                .map(|(k, d, n)| IdentityIndexEntry {
+                    username: k.to_string(),
+                    domain: d.to_string(),
+                    name: n.map(str::to_string),
+                })
+                .collect(),
+        }
+    }
+
+    fn target(key: &str, name: &str, domain: &str) -> Target {
+        Target {
+            key: key.into(),
+            name: name.into(),
+            domain: domain.into(),
+        }
+    }
+
+    #[test]
+    fn same_name_on_another_node_is_a_new_identity() {
+        let idx = index_of(&[("alkamod", "dmp.dnsmesh.io", None)]);
+        assert_eq!(
+            resolve_target(&idx, "alkamod", Some("dmp.dnsmesh.pro")).unwrap(),
+            target("alkamod@dmp.dnsmesh.pro", "alkamod", "dmp.dnsmesh.pro"),
+        );
+    }
+
+    #[test]
+    fn same_name_same_node_reopens_it() {
+        let idx = index_of(&[
+            ("alkamod", "dmp.dnsmesh.io", None),
+            (
+                "alkamod@dmp.dnsmesh.pro",
+                "dmp.dnsmesh.pro",
+                Some("alkamod"),
+            ),
+        ]);
+        assert_eq!(
+            resolve_target(&idx, "alkamod", Some("dmp.dnsmesh.io")).unwrap(),
+            target("alkamod", "alkamod", "dmp.dnsmesh.io"),
+        );
+        assert_eq!(
+            resolve_target(&idx, "alkamod", Some(" dmp.dnsmesh.pro ")).unwrap(),
+            target("alkamod@dmp.dnsmesh.pro", "alkamod", "dmp.dnsmesh.pro"),
+        );
+    }
+
+    #[test]
+    fn unlock_by_key_carries_the_network_name() {
+        let idx = index_of(&[
+            ("alkamod", "dmp.dnsmesh.io", None),
+            (
+                "alkamod@dmp.dnsmesh.pro",
+                "dmp.dnsmesh.pro",
+                Some("alkamod"),
+            ),
+        ]);
+        assert_eq!(
+            resolve_target(&idx, "alkamod@dmp.dnsmesh.pro", None).unwrap(),
+            target("alkamod@dmp.dnsmesh.pro", "alkamod", "dmp.dnsmesh.pro"),
+        );
+        assert_eq!(
+            resolve_target(&idx, "alkamod", None).unwrap(),
+            target("alkamod", "alkamod", "dmp.dnsmesh.io"),
+        );
+    }
+
+    #[test]
+    fn a_renamed_import_does_not_take_a_new_name() {
+        // alice imported under the local key alice2.
+        let idx = index_of(&[("alice2", "z.example", Some("alice"))]);
+        assert_eq!(
+            resolve_target(&idx, "alice2", Some("z.example")).unwrap(),
+            target("alice2@z.example", "alice2", "z.example"),
+        );
+        assert_eq!(
+            resolve_target(&idx, "alice", Some("z.example")).unwrap(),
+            target("alice2", "alice", "z.example"),
+        );
+    }
+
+    #[test]
+    fn a_key_with_the_wrong_zone_is_refused_not_created() {
+        let idx = index_of(&[
+            ("alkamod", "dmp.dnsmesh.io", None),
+            (
+                "alkamod@dmp.dnsmesh.pro",
+                "dmp.dnsmesh.pro",
+                Some("alkamod"),
+            ),
+        ]);
+        let err =
+            resolve_target(&idx, "alkamod@dmp.dnsmesh.pro", Some("dmp.dnsmesh.io")).unwrap_err();
+        assert_eq!(
+            err.message,
+            "identity alkamod@dmp.dnsmesh.pro is registered under domain dmp.dnsmesh.pro \
+             but dmp.dnsmesh.io was supplied"
+        );
+        let err = resolve_target(&idx, "bob@dmp.dnsmesh.io", Some("dmp.dnsmesh.io")).unwrap_err();
+        assert_eq!(err.message, "a name cannot contain '@'");
+    }
+
+    #[test]
+    fn zone_case_does_not_make_a_new_identity() {
+        let idx = index_of(&[("alkamod", "dmp.dnsmesh.io", None)]);
+        assert_eq!(
+            resolve_target(&idx, "alkamod", Some("DMP.dnsmesh.IO")).unwrap(),
+            target("alkamod", "alkamod", "dmp.dnsmesh.io"),
+        );
+    }
+
+    #[test]
+    fn key_with_its_own_zone_reopens_it() {
+        let idx = index_of(&[
+            ("alkamod", "dmp.dnsmesh.io", None),
+            (
+                "alkamod@dmp.dnsmesh.pro",
+                "dmp.dnsmesh.pro",
+                Some("alkamod"),
+            ),
+        ]);
+        assert_eq!(
+            resolve_target(&idx, "alkamod@dmp.dnsmesh.pro", Some("dmp.dnsmesh.pro")).unwrap(),
+            target("alkamod@dmp.dnsmesh.pro", "alkamod", "dmp.dnsmesh.pro"),
+        );
+    }
+
+    #[test]
+    fn new_name_keeps_its_name_as_key() {
+        let idx = index_of(&[("alkamod", "dmp.dnsmesh.io", None)]);
+        assert_eq!(
+            resolve_target(&idx, "bob", Some("dmp.dnsmesh.io")).unwrap(),
+            target("bob", "bob", "dmp.dnsmesh.io"),
+        );
+    }
+
+    #[test]
+    fn unknown_key_without_zone_is_refused() {
+        let idx = index_of(&[("alkamod", "dmp.dnsmesh.io", None)]);
+        let err = resolve_target(&idx, "bob", None).unwrap_err();
+        assert_eq!(err.kind, "validation");
+        let err = resolve_target(&idx, "bob", Some("  ")).unwrap_err();
+        assert_eq!(err.kind, "validation");
+    }
+
+    fn create(username: &str, domain: &str) -> InitOrUnlockArgs {
+        InitOrUnlockArgs {
+            username: username.into(),
+            passphrase: "correct horse battery staple".into(),
+            domain: Some(domain.into()),
+            confirm_pin_verifier: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn second_identity_with_a_taken_name_publishes_that_name() {
+        let (state, _dir) = make_test_state();
+        unlock(create("alkamod", "dmp.dnsmesh.io"), &state)
+            .await
+            .unwrap();
+
+        let info = unlock(create("alkamod", "dmp.dnsmesh.pro"), &state)
+            .await
+            .unwrap();
+        assert_eq!(info.username, "alkamod@dmp.dnsmesh.pro");
+        assert_eq!(info.name, "alkamod");
+        assert_eq!(info.domain, "dmp.dnsmesh.pro");
+        {
+            let guard = state.active.read().await;
+            let active = guard.as_ref().unwrap();
+            assert_eq!(active.client.username(), "alkamod");
+            assert_eq!(active.client.domain(), "dmp.dnsmesh.pro");
+        }
+        assert!(state.identity_dir("alkamod@dmp.dnsmesh.pro").is_dir());
+
+        let idx = state.load_index().unwrap();
+        let keys: Vec<&str> = idx.identities.iter().map(|e| e.username.as_str()).collect();
+        assert_eq!(keys, vec!["alkamod", "alkamod@dmp.dnsmesh.pro"]);
+        assert_eq!(idx.active.as_deref(), Some("alkamod@dmp.dnsmesh.pro"));
+
+        // Reopening the first by its key still gets the first.
+        let mut again = create("alkamod", "dmp.dnsmesh.io");
+        again.domain = None;
+        let first = unlock(again, &state).await.unwrap();
+        assert_eq!(
+            (
+                first.username.as_str(),
+                first.name.as_str(),
+                first.domain.as_str()
+            ),
+            ("alkamod", "alkamod", "dmp.dnsmesh.io"),
+        );
+    }
+
+    #[test]
+    fn index_entry_without_name_round_trips_unchanged() {
+        let yaml = "identities:\n- username: alkamod\n  domain: dmp.dnsmesh.io\n";
+        let idx: IdentityIndex = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(idx.identities[0].network_name(), "alkamod");
+        let out = serde_yaml::to_string(&idx).unwrap();
+        assert!(
+            !out.lines().any(|l| l.trim_start().starts_with("name:")),
+            "{out}"
+        );
+    }
+
     fn dummy_index_entry(state: &AppState, username: &str, domain: &str) {
         let mut idx = state.load_index().unwrap();
         idx.identities.push(IdentityIndexEntry {
             username: username.to_string(),
             domain: domain.to_string(),
+            name: None,
         });
         state.save_index(&idx).unwrap();
     }
@@ -1257,6 +1544,7 @@ mod tests {
             .iter()
             .map(|entry| IdentitySummary {
                 username: entry.username.clone(),
+                name: entry.network_name().to_string(),
                 domain: entry.domain.clone(),
                 is_active: Some(entry.username.as_str()) == loaded.active.as_deref(),
             })

@@ -51,8 +51,13 @@ const ARCHIVE_SUFFIX: &str = ".dmp-backup.tar.gz";
 struct BackupMeta {
     version: u32,
     generated_at: u64,
+    /// The local key the archive's files are stored under.
     username: String,
     domain: String,
+    /// The name others see, when it differs from `username`. Archives
+    /// written before this field have neither, and the key is the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 // ---------- Export ---------------------------------------------------
@@ -133,6 +138,7 @@ fn do_export(
             )
         })?;
     let domain = entry.domain.clone();
+    let network_name = entry.name.clone();
 
     let archive_path = ensure_archive_suffix(args.output_path.clone());
     let parent = archive_path.parent().ok_or_else(|| {
@@ -171,6 +177,7 @@ fn do_export(
         generated_at: now,
         username: username.clone(),
         domain: domain.clone(),
+        name: network_name,
     };
     let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|e| {
         CommandError::new("internal", format!("serialising backup-meta failed: {e}"))
@@ -522,10 +529,17 @@ fn do_import(args: ImportArgs, state: &AppState) -> CommandResult<ImportResult> 
 
     // Register in the index but leave `active` untouched — the user
     // explicitly picks Switch on the Identities page when ready.
-    index.identities.push(IdentityIndexEntry {
-        username: final_username.clone(),
-        domain: meta.domain.clone(),
-    });
+    // A new local key changes where the identity is kept, never the name
+    // the network knows it by.
+    let network_name = meta
+        .name
+        .clone()
+        .unwrap_or_else(|| original_username.clone());
+    index.identities.push(IdentityIndexEntry::new(
+        final_username.clone(),
+        meta.domain.clone(),
+        &network_name,
+    ));
     state.save_index(&index).map_err(CommandError::from)?;
 
     Ok(ImportResult {
@@ -654,6 +668,7 @@ mod tests {
         idx.identities.push(IdentityIndexEntry {
             username: username.to_string(),
             domain: domain.to_string(),
+            name: None,
         });
         state.save_index(&idx).unwrap();
     }
@@ -756,6 +771,8 @@ mod tests {
         assert!(idx.active.is_none());
         assert_eq!(idx.identities.len(), 1);
         assert_eq!(idx.identities[0].username, "alice2");
+        // Renamed on this device only: the network still knows it as alice.
+        assert_eq!(idx.identities[0].network_name(), "alice");
     }
 
     /// The archive is the one file that carries everything needed to be

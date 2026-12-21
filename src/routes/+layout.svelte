@@ -307,7 +307,7 @@
             aria-expanded={identityMenuOpen}
           >
             {#if $activeIdentity}
-              <span class="user">{$activeIdentity.username}</span>
+              <span class="user">{$activeIdentity.name}</span>
               <span class="at">@</span>
               <span class="domain">{$activeIdentity.domain}</span>
             {:else}
@@ -334,7 +334,10 @@
                         disabled={ident.is_active}
                       >
                         <span class="menu-name">
-                          {ident.username}@{ident.domain}
+                          {ident.name}@{ident.domain}
+                          {#if ident.username !== ident.name && ident.username !== `${ident.name}@${ident.domain}`}
+                            <span class="muted">(saved as {ident.username})</span>
+                          {/if}
                         </span>
                         {#if ident.is_active}
                           <span class="menu-tag pass">ACTIVE</span>

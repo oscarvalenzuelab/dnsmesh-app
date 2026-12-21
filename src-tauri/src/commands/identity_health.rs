@@ -167,7 +167,7 @@ pub async fn identity_health(state: State<'_, AppState>) -> CommandResult<Identi
         let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
         (
             Arc::clone(&active.refreshable_reader),
-            active.username.clone(),
+            active.name.clone(),
             active.domain.clone(),
             active.client.ed25519_signing_public_key_hex(),
         )

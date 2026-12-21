@@ -189,7 +189,7 @@
         passphrase: exportBackupPassphrase,
       });
       info =
-        `Exported backup of ${$activeIdentity.username}@${$activeIdentity.domain} ` +
+        `Exported backup of ${$activeIdentity.name}@${$activeIdentity.domain} ` +
         `(${result.file_count} files, ${result.total_bytes} bytes) to ${result.archive_path}. ` +
         `The archive is encrypted with the passphrase you just set — it ` +
         `cannot be restored without it, and there is no way to recover it.`;
@@ -510,7 +510,7 @@
       try {
         registered = await api.registerTsig({
           endpoint: selectedNode.endpoint,
-          subject: `${result.username}@${result.domain}`,
+          subject: `${result.name}@${result.domain}`,
           passphrase: formPassphrase,
         });
         stageRegister = "done";
@@ -540,7 +540,7 @@
         });
         // Re-unlock transparently with the still-in-scope passphrase.
         await api.initOrUnlock({
-          username,
+          username: result.username,
           passphrase: formPassphrase,
           domain: undefined,
         });
@@ -563,7 +563,7 @@
       try {
         await api.publishIdentity();
         stagePublish = "done";
-        publishedSubject = `${result.username}@${result.domain}`;
+        publishedSubject = `${result.name}@${result.domain}`;
         info = `PUBLISHED. ${publishedSubject} is live in DNS.`;
         void refreshPublishedStatus();
       } catch (pubErr) {
@@ -600,7 +600,7 @@
       await api.publishIdentity();
       stagePublish = "done";
       if ($activeIdentity) {
-        publishedSubject = `${$activeIdentity.username}@${$activeIdentity.domain}`;
+        publishedSubject = `${$activeIdentity.name}@${$activeIdentity.domain}`;
         info = `PUBLISHED. ${publishedSubject} is live in DNS.`;
       } else {
         info = "PUBLISHED.";
@@ -652,7 +652,7 @@
         switchPassphrase,
         confirmPinVerifier,
       );
-      info = `ACTIVE. ${result.username}@${result.domain}.`;
+      info = `ACTIVE. ${result.name}@${result.domain}.`;
       switchPassphrase = "";
       switchTargetUsername = "";
       switchNeedsPinConfirm = false;
@@ -919,7 +919,12 @@
       <tbody>
         {#each identities as ident (ident.username)}
           <tr>
-            <td>{ident.username}</td>
+            <td>
+              {ident.name}
+              {#if ident.username !== ident.name && ident.username !== `${ident.name}@${ident.domain}`}
+                <span class="muted">(saved as {ident.username})</span>
+              {/if}
+            </td>
             <td>{ident.domain}</td>
             <td>
               {#if ident.is_active}
@@ -955,7 +960,7 @@
                   }}
                 >
                   <label>
-                    <span>Passphrase for {ident.username}@{ident.domain}</span>
+                    <span>Passphrase for {ident.name}@{ident.domain}</span>
                     <input
                       type="password"
                       bind:value={switchPassphrase}
@@ -1062,7 +1067,7 @@
       }}
     >
       <p class="muted small">
-        Bundles <strong>{$activeIdentity.username}@{$activeIdentity.domain}</strong>'s
+        Bundles <strong>{$activeIdentity.name}@{$activeIdentity.domain}</strong>'s
         config, sqlite database, TSIG secret, and persistent inbox into
         a single <code>.dmp-backup.tar.gz</code> file you can stash in
         a vault and restore on another machine via "Import from backup".
