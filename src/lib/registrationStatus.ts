@@ -41,10 +41,6 @@ export interface MintedKeyCheck {
   zone: string | null | undefined;
   /** The TSIG algorithm the node chose. */
   algorithm: string | null | undefined;
-  /** The host:port the node says to send updates to. */
-  server: string | null | undefined;
-  /** The endpoint we actually registered with, e.g. `https://dnsmesh.de`. */
-  askedEndpoint: string | null | undefined;
   /** The domain of the identity that asked, e.g. `dmp.dnsmesh.io`. */
   identityDomain: string;
 }
@@ -97,36 +93,16 @@ export function mintedKeyConcern(input: MintedKeyCheck): MintedKeyConcern {
       `this app cannot sign with. Check this is the right node before saving.`
     );
   }
-  // The zone says what may be written; the server says where it is sent,
-  // and that is the half that decides who sees this identity's traffic.
-  // A node answering with somebody else's address points publishing away
-  // from the operator the user chose, and the zone check cannot see it.
-  const asked = hostOf(input.askedEndpoint);
-  const offered = hostOf(input.server);
-  if (!offered) {
-    return "The node did not say which server to send updates to.";
-  }
-  if (asked && offered !== asked) {
-    return (
-      `You registered with "${asked}", but the node asked for updates to ` +
-      `be sent to "${offered}" instead. Check this is the right node ` +
-      `before saving.`
-    );
-  }
+  // There is deliberately no check on the update server. The host does
+  // not take one from the node: register_tsig derives `dns_server` from
+  // the endpoint the app chose, so comparing the two can only ever
+  // agree, and a guard that cannot fire is worse than none -- it is the
+  // reason nobody writes the real one.
+  //
+  // The destination is only as trustworthy as that endpoint, which comes
+  // from the `_dnsmesh-heartbeat` TXT RRset and is not authenticated.
+  // Pinning an operator is a separate change; see the issue linked from
+  // this function's pull request.
   return null;
 }
 
-/** The hostname of a URL or a bare `host:port`, lowercased, or `""`. */
-function hostOf(value: string | null | undefined): string {
-  const raw = (value ?? "").trim().toLowerCase().replace(/\.$/, "");
-  if (!raw) return "";
-  try {
-    // A bare `host:port` is not a URL; `example.com:53` would otherwise
-    // parse with "example.com" as the scheme.
-    if (/^[a-z][a-z0-9+.-]*:\/\//.test(raw)) return new URL(raw).hostname;
-  } catch {
-    return raw;
-  }
-  const noPort = raw.replace(/:\d+$/, "");
-  return noPort.replace(/\.$/, "");
-}

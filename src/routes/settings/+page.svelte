@@ -262,9 +262,6 @@
       name: $activeIdentity.name,
       domain: $activeIdentity.domain,
     };
-    // The address we chose to trust, kept so the node's answer can be
-    // checked against it rather than against itself.
-    const askedEndpoint = topDiscovered.endpoint;
     try {
       const result = await api.registerTsig({
         endpoint: topDiscovered.endpoint,
@@ -316,8 +313,6 @@
       const concern = mintedKeyConcern({
         zone: result.dns_zone,
         algorithm: result.algorithm,
-        server: result.dns_server,
-        askedEndpoint: askedEndpoint,
         identityDomain: asked.domain,
       });
       if (concern) {
