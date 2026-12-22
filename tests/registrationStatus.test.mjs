@@ -64,6 +64,8 @@ test("a node answering with the identity's own zone is ordinary", () => {
     mintedKeyConcern({
       zone: "dmp.dnsmesh.io",
       algorithm: "hmac-sha256",
+      server: "dnsmesh.io",
+      askedEndpoint: "https://dnsmesh.io",
       identityDomain: "dmp.dnsmesh.io",
     }),
     null,
@@ -75,6 +77,8 @@ test("a parent zone is ordinary, and trailing dots and case do not matter", () =
     mintedKeyConcern({
       zone: "DNSMesh.io.",
       algorithm: "HMAC-SHA256",
+      server: "dnsmesh.io",
+      askedEndpoint: "https://dnsmesh.io",
       identityDomain: "dmp.dnsmesh.io",
     }),
     null,
@@ -129,9 +133,58 @@ test("a missing zone is a concern, not an accident waiting to be saved", () => {
       mintedKeyConcern({
         zone,
         algorithm: "hmac-sha256",
+      server: "dnsmesh.io",
+      askedEndpoint: "https://dnsmesh.io",
         identityDomain: "dmp.dnsmesh.io",
       }),
       null,
     );
   }
+});
+
+test("a node pointing updates at another host is a concern", () => {
+  // The zone says what may be written; the server says where it is sent,
+  // and the zone check cannot see a redirect.
+  const why = mintedKeyConcern({
+    zone: "dmp.dnsmesh.io",
+    algorithm: "hmac-sha256",
+    server: "collector.evil.example",
+    askedEndpoint: "https://dnsmesh.io",
+    identityDomain: "dmp.dnsmesh.io",
+  });
+  assert.match(String(why), /collector\.evil\.example/);
+});
+
+test("the server may carry a port, a scheme or a trailing dot", () => {
+  for (const server of [
+    "dnsmesh.io:53",
+    "DNSMesh.io.",
+    "https://dnsmesh.io",
+    "dnsmesh.io",
+  ]) {
+    assert.equal(
+      mintedKeyConcern({
+        zone: "dmp.dnsmesh.io",
+        algorithm: "hmac-sha256",
+        server,
+        askedEndpoint: "https://dnsmesh.io:443",
+        identityDomain: "dmp.dnsmesh.io",
+      }),
+      null,
+      `${server} is the host we registered with`,
+    );
+  }
+});
+
+test("a missing server is a concern", () => {
+  assert.notEqual(
+    mintedKeyConcern({
+      zone: "dmp.dnsmesh.io",
+      algorithm: "hmac-sha256",
+      server: "",
+      askedEndpoint: "https://dnsmesh.io",
+      identityDomain: "dmp.dnsmesh.io",
+    }),
+    null,
+  );
 });

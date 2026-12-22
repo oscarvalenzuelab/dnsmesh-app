@@ -262,6 +262,9 @@
       name: $activeIdentity.name,
       domain: $activeIdentity.domain,
     };
+    // The address we chose to trust, kept so the node's answer can be
+    // checked against it rather than against itself.
+    const askedEndpoint = topDiscovered.endpoint;
     try {
       const result = await api.registerTsig({
         endpoint: topDiscovered.endpoint,
@@ -313,6 +316,8 @@
       const concern = mintedKeyConcern({
         zone: result.dns_zone,
         algorithm: result.algorithm,
+        server: result.dns_server,
+        askedEndpoint: askedEndpoint,
         identityDomain: asked.domain,
       });
       if (concern) {
@@ -342,6 +347,19 @@
         },
         claim_via: cfg?.claim_via ?? [],
       });
+      if ($activeIdentity?.username !== asked.username) {
+        // Saving is done and correct -- it named `asked` -- but the form
+        // and `cfg` now belong to somebody else, and writing this
+        // identity's zone, server and key name into them would show one
+        // identity's publishing destination under another's name.
+        registerSuccess = "";
+        registerError =
+          `Registered ${asked.username} and saved it. The screen moved to ` +
+          `${$activeIdentity?.username ?? "no identity"} while that was in ` +
+          `flight, so nothing here was changed -- reopen ${asked.username} ` +
+          `to see it.`;
+        return;
+      }
       cfg = persisted;
       hydrateForm();
       // Same reason `save()` does: the host drops its in-memory client when
