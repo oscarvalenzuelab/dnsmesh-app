@@ -703,6 +703,9 @@ mod tests {
             messages: ids.iter().copied().map(message).collect(),
             unchecked: usize::from(error.is_some()),
             error: error.map(|e| ClientError::InvalidConfig(e.to_string())),
+            // Why a manifest was passed over. Nothing in this file reads it;
+            // these fixtures are about what the user is told after a walk.
+            dropped: dnsmesh_client::receive::Dropped::default(),
         }
     }
 
