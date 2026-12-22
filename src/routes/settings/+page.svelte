@@ -13,6 +13,7 @@
     refreshActiveIdentity,
   } from "$lib/stores/identity";
   import { clearInbox } from "$lib/stores/inbox";
+  import { isRegisteredToPublish } from "$lib/registrationStatus";
   import {
     DEFAULT_SENT_TTL_HOURS,
     getSentTtl,
@@ -178,10 +179,19 @@
   let registerError = $state<string>("");
   let registerSuccess = $state<string>("");
 
-  // Once a publish block is on disk we know a TSIG key is wired; default
-  // to a status row + Re-register link instead of the call-to-action.
+  // Both halves, because a publish block on disk does not mean the host
+  // can publish. The config names a `tsig_secret_path`; if the file is
+  // gone, or the OS keyring has no entry, the host builds a writer that
+  // cannot sign and reports `publish_configured: false`. Reading the
+  // config alone made this page show REGISTERED over a backend that
+  // refused every send with "send requires a configured publish (TSIG)
+  // destination" -- the screen disagreeing with the app, with the screen
+  // the more convincing of the two.
   let alreadyRegistered = $derived<boolean>(
-    !!cfg?.publish?.tsig_key_name && cfg.publish.tsig_key_name.trim().length > 0,
+    isRegisteredToPublish({
+      tsigKeyName: cfg?.publish?.tsig_key_name,
+      publishConfigured: $activeIdentity?.publish_configured,
+    }),
   );
   let showReregister = $state<boolean>(false);
 
@@ -259,10 +269,45 @@
       // `save()` can forward it to the host as `tsig_secret_base64`.
       pendingSecretBase64 = result.secret_base64;
       pendingEndpoint = result.endpoint;
-      tsigSecretPath = "(will be written to <identity>/tsig.key on Save)";
-      registerSuccess = `REGISTERED with ${topDiscovered.endpoint}. TSIG key ${result.key_name} ready. Click Save to materialise.`;
       registerPassphrase = "";
       showRegisterForm = false;
+
+      // Persist it now rather than leaving it on the form. A minted TSIG
+      // key that is never written looks exactly like a working one: the
+      // page shows the zone, the server and the key name, and Settings
+      // reports REGISTERED, while the host holds no secret and every send
+      // fails with "send requires a configured publish (TSIG) destination".
+      // A user who read that message, registered, and did not notice a
+      // second step is left where they started, with the screen disagreeing.
+      //
+      // Only the publish block goes. `save()` also writes the resolver and
+      // claim-via boxes, and the user may have typed in them without
+      // meaning to save yet; registering a key must not commit unrelated
+      // edits behind their back. Resolvers and claim_via are therefore
+      // taken from what is already on disk, not from the form.
+      const persisted = await api.updatePublishConfig({
+        username: $activeIdentity.username,
+        resolvers: (cfg?.resolvers ?? []).length > 0 ? (cfg?.resolvers ?? []) : null,
+        publish: {
+          zone: zone.trim(),
+          server: server.trim(),
+          tsig_key_name: tsigKeyName.trim(),
+          tsig_algorithm: tsigAlgorithm.trim(),
+          tsig_secret_base64: result.secret_base64,
+          endpoint: result.endpoint || null,
+        },
+        claim_via: cfg?.claim_via ?? [],
+      });
+      cfg = persisted;
+      hydrateForm();
+      // Same reason `save()` does: the host drops its in-memory client when
+      // publish settings change, so the UI must stop showing an identity it
+      // no longer has.
+      clearInbox();
+      await refreshActiveIdentity();
+      registerSuccess =
+        `Registered with ${result.endpoint} and saved. ` +
+        `TSIG key ${result.key_name} is on disk. Unlock again to start publishing.`;
     } catch (err) {
       registerError = isCommandError(err) ? err.message : String(err);
     } finally {
