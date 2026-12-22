@@ -13,6 +13,7 @@
     refreshActiveIdentity,
   } from "$lib/stores/identity";
   import { clearInbox } from "$lib/stores/inbox";
+  import { isRegisteredToPublish, mintedKeyConcern } from "$lib/registrationStatus";
   import {
     DEFAULT_SENT_TTL_HOURS,
     getSentTtl,
@@ -178,10 +179,19 @@
   let registerError = $state<string>("");
   let registerSuccess = $state<string>("");
 
-  // Once a publish block is on disk we know a TSIG key is wired; default
-  // to a status row + Re-register link instead of the call-to-action.
+  // Both halves, because a publish block on disk does not mean the host
+  // can publish. The config names a `tsig_secret_path`; if the file is
+  // gone, or the OS keyring has no entry, the host builds a writer that
+  // cannot sign and reports `publish_configured: false`. Reading the
+  // config alone made this page show REGISTERED over a backend that
+  // refused every send with "send requires a configured publish (TSIG)
+  // destination" -- the screen disagreeing with the app, with the screen
+  // the more convincing of the two.
   let alreadyRegistered = $derived<boolean>(
-    !!cfg?.publish?.tsig_key_name && cfg.publish.tsig_key_name.trim().length > 0,
+    isRegisteredToPublish({
+      tsigKeyName: cfg?.publish?.tsig_key_name,
+      publishConfigured: $activeIdentity?.publish_configured,
+    }),
   );
   let showReregister = $state<boolean>(false);
 
@@ -243,15 +253,37 @@
       return;
     }
     registerBusy = true;
+    // Pinned before the network call. Minting is a round trip to a node,
+    // and the user can switch identity while it is in flight; reading the
+    // store again afterwards would mint against one identity and write the
+    // key into another's config.
+    const asked = {
+      username: $activeIdentity.username,
+      name: $activeIdentity.name,
+      domain: $activeIdentity.domain,
+    };
     try {
       const result = await api.registerTsig({
         endpoint: topDiscovered.endpoint,
-        subject: `${$activeIdentity.name}@${$activeIdentity.domain}`,
+        subject: `${asked.name}@${asked.domain}`,
         passphrase: registerPassphrase,
       });
+      // Cleared on every path out of here, abort included: it is the
+      // user's identity passphrase and nothing below needs it again.
+      registerPassphrase = "";
+      if ($activeIdentity?.username !== asked.username) {
+        // Switched under us. The key belongs to `asked`, and writing it
+        // anywhere else would point another identity's publishing at a
+        // credential minted for this one.
+        registerError =
+          `Identity changed to ${$activeIdentity?.username ?? "none"} while ` +
+          `registering ${asked.username}. Nothing was saved — unlock ` +
+          `${asked.username} and register again.`;
+        return;
+      }
       // Auto-fill the publish form; Save materialises the secret to disk.
       publishEnabled = true;
-      zone = result.dns_zone || $activeIdentity.domain;
+      zone = result.dns_zone || asked.domain;
       server = `${result.dns_server}:53`;
       tsigKeyName = result.key_name;
       tsigAlgorithm = result.algorithm || "hmac-sha256";
@@ -259,10 +291,80 @@
       // `save()` can forward it to the host as `tsig_secret_base64`.
       pendingSecretBase64 = result.secret_base64;
       pendingEndpoint = result.endpoint;
-      tsigSecretPath = "(will be written to <identity>/tsig.key on Save)";
-      registerSuccess = `REGISTERED with ${topDiscovered.endpoint}. TSIG key ${result.key_name} ready. Click Save to materialise.`;
-      registerPassphrase = "";
       showRegisterForm = false;
+
+      // Persist it now rather than leaving it on the form. A minted TSIG
+      // key that is never written looks exactly like a working one: the
+      // page shows the zone, the server and the key name, and Settings
+      // reports REGISTERED, while the host holds no secret and every send
+      // fails with "send requires a configured publish (TSIG) destination".
+      // A user who read that message, registered, and did not notice a
+      // second step is left where they started, with the screen disagreeing.
+      //
+      // Only the publish block goes. `save()` also writes the resolver and
+      // claim-via boxes, and the user may have typed in them without
+      // meaning to save yet; registering a key must not commit unrelated
+      // edits behind their back. Resolvers and claim_via are therefore
+      // taken from what is already on disk, not from the form.
+      // The Save button the user used to press was also the only moment a
+      // human saw the zone and server a node had chosen. Saving
+      // automatically removes that look, so anything surprising in the
+      // node's answer stops the auto-save and asks for Save instead.
+      const concern = mintedKeyConcern({
+        zone: result.dns_zone,
+        algorithm: result.algorithm,
+        identityDomain: asked.domain,
+      });
+      if (concern) {
+        tsigSecretPath = "(will be written to <identity>/tsig.key on Save)";
+        // All of it in the error line, and none of it in the success
+        // line. Half a sentence in green saying a key was NOT saved
+        // reads as "done" at a glance, which is the opposite of what
+        // this path means. The form stays open so the zone and server
+        // being questioned are on screen next to the warning.
+        showRegisterForm = true;
+        registerSuccess = "";
+        registerError =
+          `${concern} TSIG key ${result.key_name} was minted but NOT saved. ` +
+          `Check the zone and server, then press Save to accept them.`;
+        return;
+      }
+      const persisted = await api.updatePublishConfig({
+        username: asked.username,
+        resolvers: (cfg?.resolvers ?? []).length > 0 ? (cfg?.resolvers ?? []) : null,
+        publish: {
+          zone: zone.trim(),
+          server: server.trim(),
+          tsig_key_name: tsigKeyName.trim(),
+          tsig_algorithm: tsigAlgorithm.trim(),
+          tsig_secret_base64: result.secret_base64,
+          endpoint: result.endpoint || null,
+        },
+        claim_via: cfg?.claim_via ?? [],
+      });
+      if ($activeIdentity?.username !== asked.username) {
+        // Saving is done and correct -- it named `asked` -- but the form
+        // and `cfg` now belong to somebody else, and writing this
+        // identity's zone, server and key name into them would show one
+        // identity's publishing destination under another's name.
+        registerSuccess = "";
+        registerError =
+          `Registered ${asked.username} and saved it. The screen moved to ` +
+          `${$activeIdentity?.username ?? "no identity"} while that was in ` +
+          `flight, so nothing here was changed -- reopen ${asked.username} ` +
+          `to see it.`;
+        return;
+      }
+      cfg = persisted;
+      hydrateForm();
+      // Same reason `save()` does: the host drops its in-memory client when
+      // publish settings change, so the UI must stop showing an identity it
+      // no longer has.
+      clearInbox();
+      await refreshActiveIdentity();
+      registerSuccess =
+        `Registered with ${result.endpoint} and saved. ` +
+        `TSIG key ${result.key_name} is on disk. Unlock again to start publishing.`;
     } catch (err) {
       registerError = isCommandError(err) ? err.message : String(err);
     } finally {
@@ -481,6 +583,13 @@
         {#if registerSuccess}
           <p class="pass small">{registerSuccess}</p>
         {/if}
+        <!-- Outside the branches below. Registration closes the form on
+             success, so an error rendered only inside it is written and
+             never shown -- and the one that matters here is the warning
+             that a minted key was NOT saved. -->
+        {#if registerError}
+          <p class="error small">{registerError}</p>
+        {/if}
         {#if alreadyRegistered && !showRegisterForm && !showReregister}
           <p class="small">
             <span class="badge live">REGISTERED</span>
@@ -549,9 +658,6 @@
               Cancel
             </button>
           </div>
-          {#if registerError}
-            <p class="error small">{registerError}</p>
-          {/if}
         {/if}
       </div>
     {/if}
