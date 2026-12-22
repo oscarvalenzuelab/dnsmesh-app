@@ -317,10 +317,16 @@
       });
       if (concern) {
         tsigSecretPath = "(will be written to <identity>/tsig.key on Save)";
-        registerError = concern;
-        registerSuccess =
-          `TSIG key ${result.key_name} was minted but NOT saved. Review the ` +
-          `zone and server above, then press Save to accept them.`;
+        // All of it in the error line, and none of it in the success
+        // line. Half a sentence in green saying a key was NOT saved
+        // reads as "done" at a glance, which is the opposite of what
+        // this path means. The form stays open so the zone and server
+        // being questioned are on screen next to the warning.
+        showRegisterForm = true;
+        registerSuccess = "";
+        registerError =
+          `${concern} TSIG key ${result.key_name} was minted but NOT saved. ` +
+          `Check the zone and server, then press Save to accept them.`;
         return;
       }
       const persisted = await api.updatePublishConfig({
@@ -564,6 +570,13 @@
         {#if registerSuccess}
           <p class="pass small">{registerSuccess}</p>
         {/if}
+        <!-- Outside the branches below. Registration closes the form on
+             success, so an error rendered only inside it is written and
+             never shown -- and the one that matters here is the warning
+             that a minted key was NOT saved. -->
+        {#if registerError}
+          <p class="error small">{registerError}</p>
+        {/if}
         {#if alreadyRegistered && !showRegisterForm && !showReregister}
           <p class="small">
             <span class="badge live">REGISTERED</span>
@@ -632,9 +645,6 @@
               Cancel
             </button>
           </div>
-          {#if registerError}
-            <p class="error small">{registerError}</p>
-          {/if}
         {/if}
       </div>
     {/if}
