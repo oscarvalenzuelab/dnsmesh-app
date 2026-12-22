@@ -15,6 +15,27 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.21] - 2026-12-22
+
+### Fixed
+
+- Registering an identity now saves the publishing key it mints. Before, the
+  key was minted and left unsaved unless you noticed and pressed Save, so the
+  app reported REGISTERED and the next send failed with "send requires a
+  configured publish (TSIG) destination".
+
+### Changed
+
+- Rebuilt against the current SDK, which brings three fixes:
+  - A message that is found but not delivered now says why it was passed
+    over, instead of disappearing from the count silently.
+  - A publish that is never sent returns the reason it was refused, rather
+    than a bare failure.
+  - The DNS records an identity owns are replaced rather than appended to. A
+    key rotation used to leave the old record beside the new one, so a
+    resolver could still hand a sender the keys the rotation existed to
+    retire.
+
 ## [0.1.0-alpha.20] - 2026-12-21
 
 ### Added
