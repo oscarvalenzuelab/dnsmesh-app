@@ -13,7 +13,7 @@
     refreshActiveIdentity,
   } from "$lib/stores/identity";
   import { clearInbox } from "$lib/stores/inbox";
-  import { isRegisteredToPublish } from "$lib/registrationStatus";
+  import { isRegisteredToPublish, mintedKeyConcern } from "$lib/registrationStatus";
   import {
     DEFAULT_SENT_TTL_HOURS,
     getSentTtl,
@@ -253,15 +253,37 @@
       return;
     }
     registerBusy = true;
+    // Pinned before the network call. Minting is a round trip to a node,
+    // and the user can switch identity while it is in flight; reading the
+    // store again afterwards would mint against one identity and write the
+    // key into another's config.
+    const asked = {
+      username: $activeIdentity.username,
+      name: $activeIdentity.name,
+      domain: $activeIdentity.domain,
+    };
     try {
       const result = await api.registerTsig({
         endpoint: topDiscovered.endpoint,
-        subject: `${$activeIdentity.name}@${$activeIdentity.domain}`,
+        subject: `${asked.name}@${asked.domain}`,
         passphrase: registerPassphrase,
       });
+      // Cleared on every path out of here, abort included: it is the
+      // user's identity passphrase and nothing below needs it again.
+      registerPassphrase = "";
+      if ($activeIdentity?.username !== asked.username) {
+        // Switched under us. The key belongs to `asked`, and writing it
+        // anywhere else would point another identity's publishing at a
+        // credential minted for this one.
+        registerError =
+          `Identity changed to ${$activeIdentity?.username ?? "none"} while ` +
+          `registering ${asked.username}. Nothing was saved — unlock ` +
+          `${asked.username} and register again.`;
+        return;
+      }
       // Auto-fill the publish form; Save materialises the secret to disk.
       publishEnabled = true;
-      zone = result.dns_zone || $activeIdentity.domain;
+      zone = result.dns_zone || asked.domain;
       server = `${result.dns_server}:53`;
       tsigKeyName = result.key_name;
       tsigAlgorithm = result.algorithm || "hmac-sha256";
@@ -269,7 +291,6 @@
       // `save()` can forward it to the host as `tsig_secret_base64`.
       pendingSecretBase64 = result.secret_base64;
       pendingEndpoint = result.endpoint;
-      registerPassphrase = "";
       showRegisterForm = false;
 
       // Persist it now rather than leaving it on the form. A minted TSIG
@@ -285,8 +306,25 @@
       // meaning to save yet; registering a key must not commit unrelated
       // edits behind their back. Resolvers and claim_via are therefore
       // taken from what is already on disk, not from the form.
+      // The Save button the user used to press was also the only moment a
+      // human saw the zone and server a node had chosen. Saving
+      // automatically removes that look, so anything surprising in the
+      // node's answer stops the auto-save and asks for Save instead.
+      const concern = mintedKeyConcern({
+        zone: result.dns_zone,
+        algorithm: result.algorithm,
+        identityDomain: asked.domain,
+      });
+      if (concern) {
+        tsigSecretPath = "(will be written to <identity>/tsig.key on Save)";
+        registerError = concern;
+        registerSuccess =
+          `TSIG key ${result.key_name} was minted but NOT saved. Review the ` +
+          `zone and server above, then press Save to accept them.`;
+        return;
+      }
       const persisted = await api.updatePublishConfig({
-        username: $activeIdentity.username,
+        username: asked.username,
         resolvers: (cfg?.resolvers ?? []).length > 0 ? (cfg?.resolvers ?? []) : null,
         publish: {
           zone: zone.trim(),

@@ -54,3 +54,84 @@ test("unknown is not registered", () => {
     false,
   );
 });
+
+const { mintedKeyConcern } = await server.ssrLoadModule(
+  "/src/lib/registrationStatus.ts",
+);
+
+test("a node answering with the identity's own zone is ordinary", () => {
+  assert.equal(
+    mintedKeyConcern({
+      zone: "dmp.dnsmesh.io",
+      algorithm: "hmac-sha256",
+      identityDomain: "dmp.dnsmesh.io",
+    }),
+    null,
+  );
+});
+
+test("a parent zone is ordinary, and trailing dots and case do not matter", () => {
+  assert.equal(
+    mintedKeyConcern({
+      zone: "DNSMesh.io.",
+      algorithm: "HMAC-SHA256",
+      identityDomain: "dmp.dnsmesh.io",
+    }),
+    null,
+  );
+});
+
+test("an unrelated zone is a concern", () => {
+  const why = mintedKeyConcern({
+    zone: "evil.example",
+    algorithm: "hmac-sha256",
+    identityDomain: "dmp.dnsmesh.io",
+  });
+  assert.match(String(why), /evil\.example/);
+});
+
+test("a suffix that is not a whole label cannot pass as an ancestor", () => {
+  // `"dmp.dnsmesh.io".endsWith("smesh.io")` is true, so comparing the
+  // zone as a bare string suffix would accept a zone the identity does
+  // not live under. The publish block is a credential and a destination
+  // for everything this identity publishes, so the match is on label
+  // boundaries. An earlier version of this test used "evil-dnsmesh.io",
+  // which a bare `endsWith` also rejects -- it proved nothing.
+  const why = mintedKeyConcern({
+    zone: "smesh.io",
+    algorithm: "hmac-sha256",
+    identityDomain: "dmp.dnsmesh.io",
+  });
+  assert.match(String(why), /smesh\.io/);
+});
+
+test("a child zone the identity does not live in is a concern", () => {
+  const why = mintedKeyConcern({
+    zone: "sub.dmp.dnsmesh.io",
+    algorithm: "hmac-sha256",
+    identityDomain: "dmp.dnsmesh.io",
+  });
+  assert.match(String(why), /sub\.dmp\.dnsmesh\.io/);
+});
+
+test("an algorithm the app cannot sign with is a concern", () => {
+  const why = mintedKeyConcern({
+    zone: "dmp.dnsmesh.io",
+    algorithm: "hmac-md5",
+    identityDomain: "dmp.dnsmesh.io",
+  });
+  assert.match(String(why), /hmac-md5/);
+});
+
+test("a missing zone is a concern, not an accident waiting to be saved", () => {
+  for (const zone of ["", "   ", null, undefined]) {
+    assert.notEqual(
+      mintedKeyConcern({
+        zone,
+        algorithm: "hmac-sha256",
+        identityDomain: "dmp.dnsmesh.io",
+      }),
+      null,
+    );
+  }
+});

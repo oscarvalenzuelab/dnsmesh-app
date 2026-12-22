@@ -34,3 +34,64 @@ export function isRegisteredToPublish(input: RegistrationInputs): boolean {
     typeof input.tsigKeyName === "string" && input.tsigKeyName.trim().length > 0;
   return named && input.publishConfigured === true;
 }
+
+/** What a node answered when it minted a key, plus who asked. */
+export interface MintedKeyCheck {
+  /** The zone the node says it will accept UPDATEs for. */
+  zone: string | null | undefined;
+  /** The TSIG algorithm the node chose. */
+  algorithm: string | null | undefined;
+  /** The domain of the identity that asked, e.g. `dmp.dnsmesh.io`. */
+  identityDomain: string;
+}
+
+/** `null` when the answer is ordinary; otherwise why a human should look. */
+export type MintedKeyConcern = string | null;
+
+/** The algorithms the writer can actually sign with. */
+const ALLOWED_ALGORITHMS = ["hmac-sha256", "hmac-sha384", "hmac-sha512"];
+
+/**
+ * Whether a freshly minted key may be written to disk without asking.
+ *
+ * Registration used to end at a Save button the user pressed, which was
+ * also, accidentally, the only moment a human saw the zone and server a
+ * node had chosen. Saving automatically is better for the common case and
+ * removes that look, so the values a node sends are checked here instead.
+ *
+ * A node serving `a.b.example.com` legitimately answers with that zone or
+ * an ancestor of it. Anything else -- an unrelated zone, or a subdomain the
+ * identity does not live in -- is not necessarily an attack, but it is not
+ * something to write to disk unseen: the publish block is a credential and
+ * a destination for everything this identity ever publishes.
+ *
+ * Returns a sentence naming the surprise, for the page to show beside a
+ * Save button, or `null` to go ahead.
+ */
+export function mintedKeyConcern(input: MintedKeyCheck): MintedKeyConcern {
+  const domain = input.identityDomain.trim().toLowerCase().replace(/\.$/, "");
+  const zone = (input.zone ?? "").trim().toLowerCase().replace(/\.$/, "");
+  const algorithm = (input.algorithm ?? "").trim().toLowerCase().replace(/\.$/, "");
+
+  if (!zone) {
+    return "The node did not say which zone it will accept updates for.";
+  }
+  // The zone must be the identity's domain or an ancestor of it. Compared
+  // label-wise, so `evil-dnsmesh.io` cannot pass as a parent of
+  // `dnsmesh.io` on a suffix test.
+  const sameOrAncestor = domain === zone || domain.endsWith("." + zone);
+  if (!sameOrAncestor) {
+    return (
+      `The node offered to publish zone "${zone}", which is not ` +
+      `"${domain}" or a parent of it. Check this is the right node ` +
+      `before saving.`
+    );
+  }
+  if (!ALLOWED_ALGORITHMS.includes(algorithm)) {
+    return (
+      `The node chose TSIG algorithm "${algorithm || "(none)"}", which ` +
+      `this app cannot sign with. Check this is the right node before saving.`
+    );
+  }
+  return null;
+}
