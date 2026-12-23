@@ -54,8 +54,8 @@
     <div class="text">
       <strong>Your account is in use on another computer</strong>
       <span
-        >Or it was signed out. Messages still arrive there, not here. Enter your passphrase
-        to use it on this computer.</span
+        >Or every computer was signed out. New messages go to the computer in use, not this
+        one. Enter your passphrase to use it on this computer.</span
       >
     </div>
     <form

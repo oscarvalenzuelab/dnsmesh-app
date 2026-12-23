@@ -33,8 +33,7 @@ pub const TAKE_OVER_PREKEY_TTL: u64 = 86_400;
 pub const NO_ENDPOINT: &str =
     "No registration endpoint is saved for this account. Register it once in Settings.";
 /// Shown when the node rate-limits registration.
-pub const RATE_LIMITED: &str =
-    "The node is limiting sign-ins. Wait a few minutes and press Use it here again.";
+pub const RATE_LIMITED: &str = "The node is limiting sign-ins. Wait a few minutes and try again.";
 
 /// What "Use it here" did.
 #[derive(Debug, Clone, Serialize)]
@@ -83,8 +82,8 @@ pub async fn take_over_here(
     .await
     .map_err(mint_error)?;
     // From here the node holds the new key: the other computer's writes
-    // fail. This computer still writes nothing until everything below is
-    // done, so a failure leaves no computer half in use.
+    // fail. This computer opens its gate only inside `finish_take_over`,
+    // for the take-over's own writes, and closes it again on any failure.
     check_zone(&registered, &domain)?;
     let publish = materialise_publish_block(
         &state,
@@ -105,6 +104,25 @@ pub async fn take_over_here(
     state
         .save_identity_config(&username, &cfg)
         .map_err(CommandError::from)?;
+
+    // The user may have switched identity while the node answered. The key
+    // is saved for the identity it was minted for, still not in use; do not
+    // unlock that identity behind their back.
+    let still_here = state
+        .active
+        .read()
+        .await
+        .as_ref()
+        .is_some_and(|a| a.username == username);
+    if !still_here {
+        return Err(CommandError::new(
+            "identity_changed",
+            format!(
+                "Another identity was opened while {username} was registering. Its new key \
+                 is saved; unlock {username} and press Use it here again."
+            ),
+        ));
+    }
 
     // The writer holds the old key and cannot be swapped in place, so
     // unlock again to build one with the new key. It starts gated, because
@@ -165,6 +183,8 @@ pub(crate) async fn finish_take_over(state: &AppState) -> CommandResult<TakeOver
         )
     };
     in_use.store(true, Ordering::SeqCst);
+    // Everything that can fail is inside, saving the result included, so a
+    // reported failure always leaves the gate closed.
     let attempt = async {
         // Every prekey already here may also be on the other computer:
         // keep them for old messages, never publish them again.
@@ -173,6 +193,13 @@ pub(crate) async fn finish_take_over(state: &AppState) -> CommandResult<TakeOver
             .refresh_prekeys(TAKE_OVER_PREKEYS, TAKE_OVER_PREKEY_TTL)
             .await?;
         client.publish_identity(true).await?;
+        let mut cfg = state
+            .load_identity_config(&username)
+            .map_err(CommandError::from)?;
+        cfg.not_in_use_here = false;
+        state
+            .save_identity_config(&username, &cfg)
+            .map_err(CommandError::from)?;
         Ok::<_, CommandError>(TakeOverResult {
             prekeys_published,
             prekeys_retired,
@@ -180,16 +207,7 @@ pub(crate) async fn finish_take_over(state: &AppState) -> CommandResult<TakeOver
     }
     .await;
     match attempt {
-        Ok(result) => {
-            let mut cfg = state
-                .load_identity_config(&username)
-                .map_err(CommandError::from)?;
-            cfg.not_in_use_here = false;
-            state
-                .save_identity_config(&username, &cfg)
-                .map_err(CommandError::from)?;
-            Ok(result)
-        }
+        Ok(result) => Ok(result),
         Err(e) => {
             in_use.store(false, Ordering::SeqCst);
             Err(e)
@@ -226,25 +244,26 @@ pub async fn sign_out_everywhere(
             .await
             .map_err(mint_error)?,
     );
-    finish_sign_out(&state).await
+    finish_sign_out(&state, &username).await
 }
 
 /// The part of "Sign out every computer" after the key was replaced on the
 /// node: forget this computer's copy and mark it not in use.
-pub(crate) async fn finish_sign_out(state: &AppState) -> CommandResult<()> {
-    let username = {
-        let guard = state.active.read().await;
-        let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
+/// `username` is the identity the sign-out started on; the user may have
+/// switched since, and only that identity is touched.
+pub(crate) async fn finish_sign_out(state: &AppState, username: &str) -> CommandResult<()> {
+    if let Some(active) = state.active.read().await.as_ref()
+        && active.username == username
+    {
         active.in_use.store(false, Ordering::SeqCst);
-        active.username.clone()
-    };
-    crate::tsig_secret::delete(&state.identity_dir(&username), &username)?;
+    }
+    crate::tsig_secret::delete(&state.identity_dir(username), username)?;
     let mut cfg = state
-        .load_identity_config(&username)
+        .load_identity_config(username)
         .map_err(CommandError::from)?;
     cfg.not_in_use_here = true;
     state
-        .save_identity_config(&username, &cfg)
+        .save_identity_config(username, &cfg)
         .map_err(CommandError::from)
 }
 
@@ -286,25 +305,36 @@ mod tests {
     struct Switchable {
         store: Arc<InMemoryDnsStore>,
         fail: AtomicBool,
+        refused: std::sync::atomic::AtomicU32,
+    }
+
+    impl Switchable {
+        fn refuse(&self, n: &str) -> Option<NetError> {
+            if self.fail.load(Ordering::SeqCst) {
+                self.refused.fetch_add(1, Ordering::SeqCst);
+                return Some(refused(n));
+            }
+            None
+        }
     }
 
     #[async_trait]
     impl DnsRecordWriter for Switchable {
         async fn publish_txt_record(&self, n: &str, v: &str, t: u32) -> Result<bool, NetError> {
-            if self.fail.load(Ordering::SeqCst) {
-                return Err(refused(n));
+            if let Some(e) = self.refuse(n) {
+                return Err(e);
             }
             self.store.publish_txt_record(n, v, t).await
         }
         async fn delete_txt_record(&self, n: &str, v: Option<&str>) -> Result<bool, NetError> {
-            if self.fail.load(Ordering::SeqCst) {
-                return Err(refused(n));
+            if let Some(e) = self.refuse(n) {
+                return Err(e);
             }
             self.store.delete_txt_record(n, v).await
         }
         async fn replace_txt_rrset(&self, n: &str, v: &[String], t: u32) -> Result<bool, NetError> {
-            if self.fail.load(Ordering::SeqCst) {
-                return Err(refused(n));
+            if let Some(e) = self.refuse(n) {
+                return Err(e);
             }
             self.store.replace_txt_rrset(n, v, t).await
         }
@@ -322,6 +352,7 @@ mod tests {
         Arc::new(Switchable {
             store: Arc::clone(store),
             fail: AtomicBool::new(false),
+            refused: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -448,9 +479,13 @@ mod tests {
         inner.fail.store(true, Ordering::SeqCst);
         let state = app.state::<AppState>();
 
-        finish_take_over(&state)
+        let err = finish_take_over(&state)
             .await
             .expect_err("a node refusing every write must fail the take-over");
+        assert!(
+            inner.refused.load(Ordering::SeqCst) > 0,
+            "the take-over never reached the node, so it failed for another reason: {err:?}"
+        );
         assert!(
             !in_use.load(Ordering::SeqCst),
             "a failed take-over left this computer writing"
@@ -487,17 +522,18 @@ mod tests {
         let secret = crate::tsig_secret::plaintext_path(&state.identity_dir(USER));
         std::fs::write(&secret, b"base64:c2VjcmV0").unwrap();
 
-        finish_sign_out(&state).await.expect("sign out");
+        finish_sign_out(&state, USER).await.expect("sign out");
         assert!(!secret.exists(), "this computer still holds a login key");
         assert!(!in_use.load(Ordering::SeqCst));
         assert!(state.load_identity_config(USER).unwrap().not_in_use_here);
     }
 
-    /// Registering from Settings also mints a key that replaces every
-    /// other computer's, so it is a take-over too: this computer is in use
-    /// afterwards, and no prekey from before is ever published again.
+    /// Registering from Settings mints a key that replaces every other
+    /// computer's, so no prekey from before may be published again. It does
+    /// not publish a fresh pool, so it must not mark this computer in use:
+    /// that is what "Use it here" is for.
     #[tokio::test]
-    async fn settings_reregister_starts_new_activation() {
+    async fn settings_reregister_retires_old_prekeys_and_keeps_the_flag() {
         use crate::commands::identity::{UpdatePublishArgs, update_publish_config};
         let store = Arc::new(InMemoryDnsStore::new());
         let (app, in_use, old) =
@@ -525,8 +561,8 @@ mod tests {
         .await
         .expect("saving a freshly minted key");
         assert!(
-            !state.load_identity_config(USER).unwrap().not_in_use_here,
-            "a fresh key makes this the computer in use"
+            state.load_identity_config(USER).unwrap().not_in_use_here,
+            "only Use it here, which also publishes fresh prekeys, may clear the flag"
         );
 
         in_use.store(true, Ordering::SeqCst);
@@ -549,6 +585,8 @@ mod tests {
         let (app, _in_use, _old) =
             copied_computer(writer(&store), Some("https://node.example")).await;
         let state = app.state::<AppState>();
+        finish_sign_out(&state, USER).await.unwrap();
+        // The next unlock finds no key, so publishing is not configured.
         state
             .active
             .write()
@@ -570,6 +608,82 @@ mod tests {
             .in_use
             .store(true, Ordering::SeqCst);
         assert!(handover_status(app.state()).await.unwrap().in_use_here);
+    }
+
+    /// The writes succeeded but saving the result failed: the command
+    /// reports failure, so this computer must not be left writing.
+    #[tokio::test]
+    async fn take_over_that_cannot_save_closes_the_gate() {
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, in_use, _old) =
+            copied_computer(writer(&store), Some("https://node.example")).await;
+        let state = app.state::<AppState>();
+        let cfg = state.identity_config_path(USER);
+        std::fs::remove_file(&cfg).unwrap();
+        std::fs::create_dir(&cfg).unwrap();
+
+        finish_take_over(&state)
+            .await
+            .expect_err("the config cannot be written");
+        assert!(
+            !in_use.load(Ordering::SeqCst),
+            "a take-over that reported failure left this computer writing"
+        );
+    }
+
+    /// Sign-out started on one identity and the user switched to another
+    /// while the node answered: only the first may lose its key.
+    #[tokio::test]
+    async fn sign_out_is_bound_to_the_identity_it_started_on() {
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, in_use, _old) =
+            copied_computer(writer(&store), Some("https://node.example")).await;
+        let state = app.state::<AppState>();
+        in_use.store(true, Ordering::SeqCst);
+        let alice_secret = crate::tsig_secret::plaintext_path(&state.identity_dir(USER));
+        std::fs::write(&alice_secret, b"base64:YQ==").unwrap();
+        std::fs::create_dir_all(state.identity_dir("bob")).unwrap();
+        state
+            .save_identity_config(
+                "bob",
+                &IdentityConfig {
+                    publish: Some(publish_block(&state, Some("https://node.example"))),
+                    ..IdentityConfig::default()
+                },
+            )
+            .unwrap();
+        let bob_secret = crate::tsig_secret::plaintext_path(&state.identity_dir("bob"));
+        std::fs::write(&bob_secret, b"base64:Yg==").unwrap();
+
+        finish_sign_out(&state, "bob").await.unwrap();
+        assert!(!bob_secret.exists());
+        assert!(state.load_identity_config("bob").unwrap().not_in_use_here);
+        assert!(
+            alice_secret.exists(),
+            "the identity now active lost its key"
+        );
+        assert!(
+            in_use.load(Ordering::SeqCst),
+            "the identity now active was gated"
+        );
+    }
+
+    /// The node refused the key while the app was unlocked, and the user
+    /// locked before any status check: the next unlock must still start
+    /// gated.
+    #[tokio::test]
+    async fn lock_records_a_refusal_seen_since_unlock() {
+        use crate::commands::identity::lock_identity;
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, _in_use, _old) =
+            copied_computer(writer(&store), Some("https://node.example")).await;
+        let state = app.state::<AppState>();
+        let mut cfg = state.load_identity_config(USER).unwrap();
+        cfg.not_in_use_here = false;
+        state.save_identity_config(USER, &cfg).unwrap();
+
+        lock_identity(app.state()).await.unwrap();
+        assert!(state.load_identity_config(USER).unwrap().not_in_use_here);
     }
 
     #[test]

@@ -450,10 +450,19 @@ pub fn build_writer(
                 "publish is configured but no TSIG secret is stored; \
                  publishing stays disabled for this identity",
             );
-            Ok((Arc::new(InMemoryDnsStore::new()), false))
+            // Gated too: after "Sign out every computer" this is the writer,
+            // and a write that looks taken while reaching no node would
+            // read as sent.
+            Ok((stand_in(in_use), false))
         }
-        (None, _) => Ok((Arc::new(InMemoryDnsStore::new()), false)),
+        (None, _) => Ok((stand_in(in_use), false)),
     }
+}
+
+/// The writer for an identity with no key: keeps records in memory only,
+/// and refuses every write while this computer is not the one in use.
+fn stand_in(in_use: Arc<AtomicBool>) -> Arc<dyn DnsRecordWriter> {
+    Arc::new(GatedWriter::new(Arc::new(InMemoryDnsStore::new()), in_use))
 }
 
 /// Decode a stored TSIG secret. Accepts `base64:` / `hex:` prefixes or raw
@@ -622,6 +631,29 @@ mod tests {
             "the default must not be written: {raw}"
         );
         assert!(!state.load_identity_config("bob").unwrap().not_in_use_here);
+    }
+
+    /// A publish block with no key (after "Sign out every computer") gives
+    /// the stand-in writer. While not in use it must refuse, or a post
+    /// would look sent with nothing reaching the node.
+    #[tokio::test]
+    async fn stand_in_writer_refuses_when_not_in_use() {
+        let publish = PublishConfig {
+            zone: "dmp.example.com".into(),
+            server: "192.0.2.1:53".into(),
+            tsig_key_name: "k".into(),
+            tsig_algorithm: "hmac-sha256".into(),
+            tsig_secret_path: PathBuf::from("tsig.key"),
+            endpoint: None,
+        };
+        let (w, configured) =
+            build_writer(Some(&publish), None, Arc::new(AtomicBool::new(false))).unwrap();
+        assert!(!configured);
+        let e = w.publish_txt_record("x.dmp.example.com", "v", 60).await;
+        assert!(
+            matches!(e, Err(dnsmesh_net::NetError::NotInUseHere { .. })),
+            "got {e:?}"
+        );
     }
 
     #[test]

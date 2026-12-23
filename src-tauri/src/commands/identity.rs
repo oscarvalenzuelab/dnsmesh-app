@@ -661,6 +661,15 @@ pub async fn list_identities(state: State<'_, AppState>) -> CommandResult<Vec<Id
 /// row flagged active.
 #[tauri::command]
 pub async fn lock_identity(state: State<'_, AppState>) -> CommandResult<()> {
+    // A refusal the writer saw since unlock may not be on disk yet (the
+    // status check runs once a minute). Record it before the client goes.
+    let closed = state.active.read().await.as_ref().and_then(|a| {
+        (a.publish_configured && !a.in_use.load(std::sync::atomic::Ordering::SeqCst))
+            .then(|| a.username.clone())
+    });
+    if let Some(username) = closed {
+        persist_not_in_use(&state, &username);
+    }
     *state.active.write().await = None;
     let mut index = state.load_index().map_err(CommandError::from)?;
     if index.active.is_some() {
@@ -854,8 +863,9 @@ pub async fn update_publish_config(
     // secret is stored under its at-rest key on platforms without a
     // credential store, and there is no way to derive that while locked.
     // A secret supplied here was just minted (Settings' Register): the
-    // node replaced every other computer's key with it, so this computer is
-    // the one in use from now on.
+    // node replaced every other computer's key with it, so prekeys from
+    // before must never be published again. It does not publish a fresh
+    // pool, so it does not mark this computer in use; "Use it here" does.
     let fresh_key = args.publish.as_ref().is_some_and(|p| {
         p.tsig_secret_base64
             .as_deref()
@@ -927,9 +937,9 @@ pub async fn update_publish_config(
         verifier_spk_hex: prior.verifier_spk_hex,
         claim_via,
         // Carried over for the same reason: saving settings must not make
-        // a computer that is not in use start writing. Only a fresh key
-        // makes it the one in use.
-        not_in_use_here: prior.not_in_use_here && !fresh_key,
+        // a computer that is not in use start writing. Only "Use it here"
+        // clears it.
+        not_in_use_here: prior.not_in_use_here,
     };
     if fresh_key && let Some(client) = active_client.as_ref() {
         // Prekeys from before may also be on the computer that was in use;
@@ -1097,6 +1107,7 @@ pub async fn maybe_republish_identity(
         )
     };
     if !in_use.load(std::sync::atomic::Ordering::SeqCst) {
+        persist_not_in_use(&state, &username);
         return Ok(MaybeRepublishResult::NotInUse);
     }
     // Same `advertise_v2 = true` rationale as `publish_identity` —
