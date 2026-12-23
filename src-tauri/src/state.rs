@@ -7,13 +7,14 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use dnsmesh_client::DmpClient;
 use dnsmesh_net::{
-    DnsRecordReader, DnsRecordWriter, DnsUpdateWriter, DnsUpdateWriterConfig, InMemoryDnsStore,
-    NetError, ResolverPool, TsigAlgorithm, TsigKey,
+    DnsRecordReader, DnsRecordWriter, DnsUpdateWriter, DnsUpdateWriterConfig, GatedWriter,
+    InMemoryDnsStore, NetError, ResolverPool, TsigAlgorithm, TsigKey,
 };
 use parking_lot::RwLock as ParkingLotRwLock;
 use serde::{Deserialize, Serialize};
@@ -170,6 +171,19 @@ pub struct IdentityConfig {
     /// `receive_via_claim`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_via: Option<Vec<String>>,
+
+    /// This computer is not the one in use for the account, so it must not
+    /// write anything to the node.
+    ///
+    /// One account can live on several computers, but the node keeps one
+    /// working login key per account and a new registration replaces it.
+    /// An imported copy carries the same login key as the computer it came
+    /// from, which may still be in use, so an import sets this. It is also
+    /// set when the node refuses this computer's login key (another
+    /// computer took over, or every computer was signed out). Cleared only
+    /// by "Use it here", which registers a fresh key on this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_in_use_here: bool,
 }
 
 /// TSIG-signed publish destination.
@@ -258,6 +272,10 @@ pub struct ActiveClient {
     /// provider. Snapshotted at unlock; settings changes drop the
     /// active client so the next unlock picks up the new list.
     pub claim_via: Vec<String>,
+    /// Whether this computer is the one in use for the account. Shared
+    /// with the writer's [`GatedWriter`]; see
+    /// [`IdentityConfig::not_in_use_here`].
+    pub in_use: Arc<AtomicBool>,
 }
 
 /// Process-wide state plumbed via `tauri::State`.
@@ -399,9 +417,14 @@ pub fn build_reader(resolvers: Option<&[String]>) -> Result<Arc<dyn DnsRecordRea
 /// across, say. That yields the stub writer rather than an error, so the
 /// identity still unlocks and the UI can report publishing as unconfigured
 /// instead of refusing to open the identity at all.
+///
+/// The real writer is wrapped in a [`GatedWriter`] sharing `in_use`, so
+/// nothing is written while this computer is not the one in use, and a
+/// refused login key turns the flag off.
 pub fn build_writer(
     publish: Option<&PublishConfig>,
     tsig_secret: Option<Vec<u8>>,
+    in_use: Arc<AtomicBool>,
 ) -> Result<(Arc<dyn DnsRecordWriter>, bool)> {
     match (publish, tsig_secret) {
         (Some(p), Some(secret)) => {
@@ -419,7 +442,7 @@ pub fn build_writer(
                 .context("building TSIG key from config")?;
             let cfg = DnsUpdateWriterConfig::new(p.zone.clone(), server, key);
             let writer = DnsUpdateWriter::new(cfg).context("building DnsUpdateWriter")?;
-            Ok((Arc::new(writer), true))
+            Ok((Arc::new(GatedWriter::new(Arc::new(writer), in_use)), true))
         }
         (Some(p), None) => {
             tracing::warn!(
@@ -558,6 +581,7 @@ mod tests {
             kdf_salt_base64: None,
             verifier_spk_hex: Some("ab".repeat(32)),
             claim_via: Some(vec!["claims.example.com".into()]),
+            not_in_use_here: false,
         };
         state.save_identity_config("alice", &cfg).unwrap();
         let loaded = state.load_identity_config("alice").unwrap();
@@ -573,6 +597,31 @@ mod tests {
             Some(&["claims.example.com".to_string()][..]),
             "claim_via must round-trip through yaml",
         );
+    }
+
+    /// "Not in use here" must survive a save and a load, and an identity
+    /// that never set it must read exactly as configs written before the
+    /// flag existed (absent, so `false`).
+    #[test]
+    fn config_round_trips_not_in_use_flag() {
+        let dir = TempDir::new().unwrap();
+        let state = AppState::new(dir.path().to_path_buf());
+        let cfg = IdentityConfig {
+            not_in_use_here: true,
+            ..IdentityConfig::default()
+        };
+        state.save_identity_config("alice", &cfg).unwrap();
+        assert!(state.load_identity_config("alice").unwrap().not_in_use_here);
+
+        state
+            .save_identity_config("bob", &IdentityConfig::default())
+            .unwrap();
+        let raw = std::fs::read_to_string(state.identity_config_path("bob")).unwrap();
+        assert!(
+            !raw.contains("not_in_use_here"),
+            "the default must not be written: {raw}"
+        );
+        assert!(!state.load_identity_config("bob").unwrap().not_in_use_here);
     }
 
     #[test]

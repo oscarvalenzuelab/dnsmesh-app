@@ -284,6 +284,7 @@ fn do_import(args: ImportFromCliArgs, state: &AppState) -> CommandResult<ImportF
         None => None,
     };
 
+    let publish_present = publish.is_some();
     let cfg = IdentityConfig {
         resolvers: cli.resolvers,
         publish,
@@ -297,6 +298,10 @@ fn do_import(args: ImportFromCliArgs, state: &AppState) -> CommandResult<ImportF
         // desktop config, not the CLI's config.yaml. Set the
         // settings page after import if the user wants providers.
         claim_via: None,
+        // The CLI on that machine holds the same login key and may still
+        // be the one in use, so this copy starts not in use, the same as a
+        // backup import. Without a publish block there is nothing to gate.
+        not_in_use_here: publish_present,
     };
     state
         .save_identity_config(&final_username, &cfg)
