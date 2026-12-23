@@ -224,6 +224,12 @@ export const api = {
   identityHealth: (): Promise<IdentityHealth> => invoke("identity_health"),
   maybeRepublishIdentity: (): Promise<MaybeRepublishResult> =>
     invoke("maybe_republish_identity"),
+  // Moving the account between computers.
+  handoverStatus: (): Promise<HandoverStatus> => invoke("handover_status"),
+  takeOverHere: (passphrase: string): Promise<TakeOverResult> =>
+    invoke("take_over_here", { passphrase }),
+  signOutEverywhere: (passphrase: string): Promise<void> =>
+    invoke("sign_out_everywhere", { passphrase }),
 
   // contacts
   listContacts: (): Promise<ContactView[]> => invoke("list_contacts"),
@@ -641,7 +647,19 @@ export interface IdentityHealth {
 export type MaybeRepublishResult =
   | { action: "republished" }
   | { action: "skipped"; reason: "not_initialized" | "no_publish_config" }
-  | { action: "failed"; reason: string };
+  | { action: "failed"; reason: string }
+  // Another computer is in use for this account (or every computer was
+  // signed out). Nothing was written.
+  | { action: "not_in_use" };
+
+// Whether the unlocked account is the one in use on this computer.
+export type HandoverStatus = { in_use_here: boolean };
+
+// What "Use it here" did.
+export type TakeOverResult = {
+  prekeys_published: number;
+  prekeys_retired: number;
+};
 
 // --- Import / backup -----------------------------------------------------
 

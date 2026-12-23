@@ -11,6 +11,7 @@
     refreshPublishedStatus,
   } from "$lib/stores/identity";
   import IdentityWarnings from "$lib/components/IdentityWarnings.svelte";
+  import HandoverBanner from "$lib/components/HandoverBanner.svelte";
   import { clearInbox, hydrateInbox, pollInbox } from "$lib/stores/inbox";
   import { contacts, refreshContacts } from "$lib/stores/contacts";
   import { clearSent, hydrateSent } from "$lib/stores/sent";
@@ -462,6 +463,7 @@
   <!-- Its own grid row, always present so `main` keeps the 1fr row; empty
        when there is nothing to warn about. -->
   <div class="identity-strip">
+    <HandoverBanner />
     <IdentityWarnings />
   </div>
 

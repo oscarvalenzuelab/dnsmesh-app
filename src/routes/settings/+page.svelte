@@ -13,6 +13,7 @@
     refreshActiveIdentity,
   } from "$lib/stores/identity";
   import { clearInbox } from "$lib/stores/inbox";
+  import SignOutEverywhere from "$lib/components/SignOutEverywhere.svelte";
   import { isRegisteredToPublish, mintedKeyConcern } from "$lib/registrationStatus";
   import {
     DEFAULT_SENT_TTL_HOURS,
@@ -856,6 +857,8 @@
         </button>
       </div>
     </form>
+
+    <SignOutEverywhere />
 
     <h2>Change passphrase</h2>
     <p class="warn">Not yet implemented.</p>

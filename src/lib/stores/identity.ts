@@ -23,10 +23,30 @@ export const identityHealth = writable<IdentityHealth | null>(null);
 // Reason the last background republish failed; cleared when one succeeds.
 export const republishError = writable<string | null>(null);
 
+// False when another computer is in use for the active account (or every
+// computer was signed out): this one writes nothing, and the banner offers
+// "Use it here". True until the host says otherwise.
+export const inUseHere = writable<boolean>(true);
+
 export function clearIdentityHealth(): void {
   publishedStatus.set(null);
   identityHealth.set(null);
   republishError.set(null);
+  inUseHere.set(true);
+}
+
+/** Ask the host whether this computer is the one in use. Local only, no
+ * network, so it is cheap to call often. A failed call leaves the last
+ * answer in place rather than guessing either way. */
+export async function refreshHandover(): Promise<void> {
+  const who = get(activeIdentity)?.username;
+  try {
+    const status = await api.handoverStatus();
+    if (get(activeIdentity)?.username !== who) return;
+    inUseHere.set(status.in_use_here);
+  } catch (err) {
+    console.warn("[handover] status check failed:", err);
+  }
 }
 
 export async function refreshActiveIdentity(): Promise<void> {
@@ -36,6 +56,7 @@ export async function refreshActiveIdentity(): Promise<void> {
     if (info?.username !== get(activeIdentity)?.username) clearIdentityHealth();
     activeIdentity.set(info);
     if (info) {
+      void refreshHandover();
       // Fire-and-forget so the network check doesn't block unlock UX.
       void refreshPublishedStatus();
     } else {
@@ -80,4 +101,5 @@ export function noteRepublish(result: MaybeRepublishResult, username: string | u
   if (get(activeIdentity)?.username !== username) return;
   if (result.action === "republished") republishError.set(null);
   else if (result.action === "failed") republishError.set(result.reason);
+  else if (result.action === "not_in_use") inUseHere.set(false);
 }

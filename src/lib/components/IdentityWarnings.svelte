@@ -8,6 +8,7 @@
   import {
     activeIdentity,
     identityHealth,
+    inUseHere,
     refreshPublishedStatus,
     republishError,
   } from "$lib/stores/identity";
@@ -21,8 +22,11 @@
     return () => clearInterval(tick);
   });
 
+  // While another computer is in use, every fix these buttons offer is a
+  // write this computer will not make; the handover banner is the one
+  // thing to act on.
   let warnings = $derived(
-    $activeIdentity
+    $activeIdentity && $inUseHere
       ? identityWarnings({
           health: $identityHealth,
           publishConfigured: $activeIdentity.publish_configured,
