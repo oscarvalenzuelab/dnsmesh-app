@@ -544,7 +544,7 @@ async fn unlock(args: InitOrUnlockArgs, state: &AppState) -> CommandResult<Ident
     state.save_index(&index).map_err(CommandError::from)?;
 
     let info = IdentityInfo::from_active(&active);
-    *state.active.write().await = Some(active);
+    install_active(state, active).await;
     Ok(info)
 }
 
@@ -663,13 +663,7 @@ pub async fn list_identities(state: State<'_, AppState>) -> CommandResult<Vec<Id
 pub async fn lock_identity(state: State<'_, AppState>) -> CommandResult<()> {
     // A refusal the writer saw since unlock may not be on disk yet (the
     // status check runs once a minute). Record it before the client goes.
-    let closed = state.active.read().await.as_ref().and_then(|a| {
-        (a.publish_configured && !a.in_use.load(std::sync::atomic::Ordering::SeqCst))
-            .then(|| a.username.clone())
-    });
-    if let Some(username) = closed {
-        persist_not_in_use(&state, &username);
-    }
+    record_closed_gate(&state).await;
     *state.active.write().await = None;
     let mut index = state.load_index().map_err(CommandError::from)?;
     if index.active.is_some() {
@@ -926,6 +920,11 @@ pub async fn update_publish_config(
         }
         None => prior.claim_via.clone(),
     };
+    let gate_closed_in_memory = state.active.read().await.as_ref().is_some_and(|a| {
+        a.username == username
+            && a.publish_configured
+            && !a.in_use.load(std::sync::atomic::Ordering::SeqCst)
+    });
     let cfg = IdentityConfig {
         resolvers: args.resolvers,
         publish,
@@ -938,8 +937,8 @@ pub async fn update_publish_config(
         claim_via,
         // Carried over for the same reason: saving settings must not make
         // a computer that is not in use start writing. Only "Use it here"
-        // clears it.
-        not_in_use_here: prior.not_in_use_here,
+        // clears it. A refusal seen in memory but not yet on disk counts.
+        not_in_use_here: prior.not_in_use_here || gate_closed_in_memory,
     };
     if fresh_key && let Some(client) = active_client.as_ref() {
         // Prekeys from before may also be on the computer that was in use;
@@ -1047,6 +1046,25 @@ fn republish_outcome(result: Result<(), dnsmesh_client::ClientError>) -> MaybeRe
 /// Record on disk that this computer is not the one in use, so the next
 /// unlock starts gated too. A failure to write is logged: the in-memory
 /// flag already stops every write for this session.
+/// Make `active` the active client. The one it replaces may have seen a
+/// refusal that is not on disk yet; that is written down first.
+async fn install_active(state: &AppState, active: ActiveClient) {
+    record_closed_gate(state).await;
+    *state.active.write().await = Some(active);
+}
+
+/// If the active client's gate is closed, write that down before the client
+/// is dropped or replaced, so the next unlock starts gated too.
+pub(crate) async fn record_closed_gate(state: &AppState) {
+    let closed = state.active.read().await.as_ref().and_then(|a| {
+        (a.publish_configured && !a.in_use.load(std::sync::atomic::Ordering::SeqCst))
+            .then(|| a.username.clone())
+    });
+    if let Some(username) = closed {
+        persist_not_in_use(state, &username);
+    }
+}
+
 pub(crate) fn persist_not_in_use(state: &AppState, username: &str) {
     let result = state.load_identity_config(username).and_then(|mut cfg| {
         if cfg.not_in_use_here {

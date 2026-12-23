@@ -82,8 +82,9 @@ pub async fn take_over_here(
     .await
     .map_err(mint_error)?;
     // From here the node holds the new key: the other computer's writes
-    // fail. This computer opens its gate only inside `finish_take_over`,
-    // for the take-over's own writes, and closes it again on any failure.
+    // fail. This computer opens its gate inside `finish_take_over` and
+    // closes it again on any failure. While it is open, ordinary writes
+    // (a receive, the heartbeat) go out too, signed with the new key.
     check_zone(&registered, &domain)?;
     let publish = materialise_publish_block(
         &state,
@@ -238,12 +239,13 @@ pub async fn sign_out_everywhere(
         .map_err(CommandError::from)?;
     let endpoint = saved_endpoint(&cfg)?;
     // The new key replaces every computer's on the node, and is dropped
-    // here without being stored.
-    drop(
-        mint_tsig(&state, endpoint, format!("{name}@{domain}"), passphrase)
-            .await
-            .map_err(mint_error)?,
-    );
+    // here without being stored. A registration for another zone replaced
+    // nothing of this account's, so it must not read as signed out.
+    let registered = mint_tsig(&state, endpoint, format!("{name}@{domain}"), passphrase)
+        .await
+        .map_err(mint_error)?;
+    check_zone(&registered, &domain)?;
+    drop(registered);
     finish_sign_out(&state, &username).await
 }
 
@@ -257,14 +259,16 @@ pub(crate) async fn finish_sign_out(state: &AppState, username: &str) -> Command
     {
         active.in_use.store(false, Ordering::SeqCst);
     }
-    crate::tsig_secret::delete(&state.identity_dir(username), username)?;
+    // Record first, then forget the key: a failure part way then leaves a
+    // computer that is marked not in use, never a keyless one marked in use.
     let mut cfg = state
         .load_identity_config(username)
         .map_err(CommandError::from)?;
     cfg.not_in_use_here = true;
     state
         .save_identity_config(username, &cfg)
-        .map_err(CommandError::from)
+        .map_err(CommandError::from)?;
+    crate::tsig_secret::delete(&state.identity_dir(username), username)
 }
 
 /// A node limiting registrations answers 429; say what to do about it.
@@ -684,6 +688,64 @@ mod tests {
 
         lock_identity(app.state()).await.unwrap();
         assert!(state.load_identity_config(USER).unwrap().not_in_use_here);
+    }
+
+    /// The writer saw a refusal (gate closed in memory) and the user saved
+    /// Settings before any status check wrote it down: the save must keep
+    /// the computer not in use, not copy the stale "in use" from disk.
+    #[tokio::test]
+    async fn settings_save_keeps_a_gate_closed_in_memory() {
+        use crate::commands::identity::{UpdatePublishArgs, update_publish_config};
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, _in_use, _old) =
+            copied_computer(writer(&store), Some("https://node.example")).await;
+        let state = app.state::<AppState>();
+        let mut cfg = state.load_identity_config(USER).unwrap();
+        cfg.not_in_use_here = false;
+        state.save_identity_config(USER, &cfg).unwrap();
+        let path = cfg.publish.as_ref().unwrap().tsig_secret_path.clone();
+        std::fs::write(state.identity_dir(USER).join(&path), b"base64:YQ==").unwrap();
+
+        update_publish_config(
+            UpdatePublishArgs {
+                username: USER.into(),
+                publish: Some(PublishConfigInput {
+                    zone: DOMAIN.into(),
+                    server: "192.0.2.1:53".into(),
+                    tsig_key_name: "key".into(),
+                    tsig_algorithm: "hmac-sha256".into(),
+                    tsig_secret_path: path.display().to_string(),
+                    tsig_secret_base64: None,
+                    endpoint: Some("https://node.example".into()),
+                }),
+                resolvers: None,
+                claim_via: None,
+            },
+            app.state(),
+        )
+        .await
+        .expect("saving settings");
+        assert!(state.load_identity_config(USER).unwrap().not_in_use_here);
+    }
+
+    /// Sign-out must record "not in use" before it throws the key away: if
+    /// recording fails, the key is still there and nothing claims success.
+    #[tokio::test]
+    async fn sign_out_that_cannot_record_keeps_the_key() {
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, _in_use, _old) =
+            copied_computer(writer(&store), Some("https://node.example")).await;
+        let state = app.state::<AppState>();
+        let secret = crate::tsig_secret::plaintext_path(&state.identity_dir(USER));
+        std::fs::write(&secret, b"base64:YQ==").unwrap();
+        let cfg = state.identity_config_path(USER);
+        std::fs::remove_file(&cfg).unwrap();
+        std::fs::create_dir(&cfg).unwrap();
+
+        finish_sign_out(&state, USER)
+            .await
+            .expect_err("the config cannot be written");
+        assert!(secret.exists(), "the key was deleted with nothing recorded");
     }
 
     #[test]

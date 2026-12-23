@@ -450,10 +450,10 @@ pub fn build_writer(
                 "publish is configured but no TSIG secret is stored; \
                  publishing stays disabled for this identity",
             );
-            // Gated too: after "Sign out every computer" this is the writer,
-            // and a write that looks taken while reaching no node would
-            // read as sent.
-            Ok((stand_in(in_use), false))
+            // Never writes: after "Sign out every computer" this is the
+            // writer, and a write that looks taken while reaching no node
+            // would read as sent. It stays shut whatever the flag says.
+            Ok((stand_in(Arc::new(AtomicBool::new(false))), false))
         }
         (None, _) => Ok((stand_in(in_use), false)),
     }
@@ -649,6 +649,14 @@ mod tests {
         let (w, configured) =
             build_writer(Some(&publish), None, Arc::new(AtomicBool::new(false))).unwrap();
         assert!(!configured);
+        let e = w.publish_txt_record("x.dmp.example.com", "v", 60).await;
+        assert!(
+            matches!(e, Err(dnsmesh_net::NetError::NotInUseHere { .. })),
+            "got {e:?}"
+        );
+        // A publish block with no key never writes, even if the flag says
+        // in use (a sign-out whose save failed).
+        let (w, _) = build_writer(Some(&publish), None, Arc::new(AtomicBool::new(true))).unwrap();
         let e = w.publish_txt_record("x.dmp.example.com", "v", 60).await;
         assert!(
             matches!(e, Err(dnsmesh_net::NetError::NotInUseHere { .. })),
