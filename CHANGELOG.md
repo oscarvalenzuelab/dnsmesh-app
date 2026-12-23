@@ -15,6 +15,16 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.22] - 2026-12-22
+
+### Fixed
+
+- Refresh prekeys works again on an identity that still holds the previous
+  batch. The app sent every live prekey, old and new. That is more than the
+  64 a node accepts at one name, so the node refused it ("Query Refused") and
+  the prekeys ran out. It now advertises the newest 64, and makes at most 64
+  per refresh.
+
 ## [0.1.0-alpha.21] - 2026-12-22
 
 ### Fixed
