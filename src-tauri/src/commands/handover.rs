@@ -1,0 +1,592 @@
+//! Moving an account between computers: "Use it here" and "Sign out every
+//! computer".
+//!
+//! One account can live on several computers, but only one is in use at a
+//! time. The node keeps one working login (TSIG) key per account and a new
+//! registration replaces it, so registering from this computer is what
+//! makes it the one in use: the other computer's writes start failing and
+//! it stops writing (see [`dnsmesh_net::GatedWriter`]).
+//!
+//! History does not move. Messages already delivered to the other computer
+//! stay there; only messages sent from now on reach this one.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use serde::Serialize;
+use tauri::State;
+
+use crate::commands::identity::{
+    InitOrUnlockArgs, PublishConfigInput, init_or_unlock, materialise_publish_block,
+};
+use crate::commands::nodes::{RegisteredTsig, mint_tsig};
+use crate::error::{CommandError, CommandResult};
+use crate::state::AppState;
+
+/// Prekeys published when this computer takes over. Matches the app's own
+/// refresh (`IdentityWarnings.svelte`).
+pub const TAKE_OVER_PREKEYS: u32 = 50;
+/// Their lifetime, in seconds. Matches the app's own refresh.
+pub const TAKE_OVER_PREKEY_TTL: u64 = 86_400;
+
+/// Shown when the account has no saved registration endpoint.
+pub const NO_ENDPOINT: &str =
+    "No registration endpoint is saved for this account. Register it once in Settings.";
+/// Shown when the node rate-limits registration.
+pub const RATE_LIMITED: &str =
+    "The node is limiting sign-ins. Wait a few minutes and press Use it here again.";
+
+/// What "Use it here" did.
+#[derive(Debug, Clone, Serialize)]
+pub struct TakeOverResult {
+    /// Fresh prekeys now published from this computer.
+    pub prekeys_published: u32,
+    /// Prekeys already on this computer (copied in by an import, or made
+    /// before) that still open old messages but are never published again.
+    pub prekeys_retired: u64,
+}
+
+/// Make this computer the one in use for the unlocked account.
+///
+/// Registers a new login key with the node (which stops the other
+/// computer's writes), saves it while still marked "not in use", rebuilds
+/// the client with it, then publishes only fresh prekeys and the identity
+/// record. Only when all of that succeeded is the account marked in use
+/// here. A failure at any step leaves this computer not in use, and
+/// pressing the button again is safe.
+#[tauri::command]
+pub async fn take_over_here(
+    state: State<'_, AppState>,
+    passphrase: String,
+) -> CommandResult<TakeOverResult> {
+    let (username, name, domain, storage_key) = {
+        let guard = state.active.read().await;
+        let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
+        (
+            active.username.clone(),
+            active.name.clone(),
+            active.domain.clone(),
+            active.client.storage_key(),
+        )
+    };
+    let mut cfg = state
+        .load_identity_config(&username)
+        .map_err(CommandError::from)?;
+    let endpoint = saved_endpoint(&cfg)?;
+
+    let registered = mint_tsig(
+        &state,
+        endpoint,
+        format!("{name}@{domain}"),
+        passphrase.clone(),
+    )
+    .await
+    .map_err(mint_error)?;
+    // From here the node holds the new key: the other computer's writes
+    // fail. This computer still writes nothing until everything below is
+    // done, so a failure leaves no computer half in use.
+    check_zone(&registered, &domain)?;
+    let publish = materialise_publish_block(
+        &state,
+        &username,
+        storage_key.as_ref(),
+        PublishConfigInput {
+            zone: registered.dns_zone,
+            server: format!("{}:53", registered.dns_server),
+            tsig_key_name: registered.key_name,
+            tsig_algorithm: registered.algorithm,
+            tsig_secret_path: String::new(),
+            tsig_secret_base64: Some(registered.secret_base64),
+            endpoint: Some(registered.endpoint),
+        },
+    )?;
+    cfg.publish = Some(publish);
+    cfg.not_in_use_here = true;
+    state
+        .save_identity_config(&username, &cfg)
+        .map_err(CommandError::from)?;
+
+    // The writer holds the old key and cannot be swapped in place, so
+    // unlock again to build one with the new key. It starts gated, because
+    // the config still says not in use.
+    init_or_unlock(
+        InitOrUnlockArgs {
+            username,
+            passphrase,
+            domain: None,
+            confirm_pin_verifier: false,
+        },
+        state.clone(),
+    )
+    .await?;
+    finish_take_over(&state).await
+}
+
+/// The registration endpoint saved for the account.
+fn saved_endpoint(cfg: &crate::state::IdentityConfig) -> CommandResult<String> {
+    cfg.publish
+        .as_ref()
+        .and_then(|p| p.endpoint.clone())
+        .ok_or_else(|| CommandError::new("validation", NO_ENDPOINT))
+}
+
+/// Refuse a key minted for a zone other than the account's own: every
+/// write would go to a zone the key cannot change.
+fn check_zone(registered: &RegisteredTsig, domain: &str) -> CommandResult<()> {
+    if registered.dns_zone == domain {
+        return Ok(());
+    }
+    Err(CommandError::new(
+        "validation",
+        format!(
+            "The node returned zone {} for an account in {domain}. Nothing was saved \
+             and this computer stays not in use.",
+            registered.dns_zone
+        ),
+    ))
+}
+
+/// The part of "Use it here" after the new key is saved and the client was
+/// rebuilt with it. Split out so it can be tested without a node.
+pub(crate) async fn finish_take_over(state: &AppState) -> CommandResult<TakeOverResult> {
+    let (client, username, in_use) = {
+        let guard = state.active.read().await;
+        let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
+        if !active.publish_configured {
+            return Err(CommandError::new(
+                "publish_unconfigured",
+                "no publish (TSIG) block configured for this identity",
+            ));
+        }
+        (
+            Arc::clone(&active.client),
+            active.username.clone(),
+            Arc::clone(&active.in_use),
+        )
+    };
+    in_use.store(true, Ordering::SeqCst);
+    let attempt = async {
+        // Every prekey already here may also be on the other computer:
+        // keep them for old messages, never publish them again.
+        let prekeys_retired = client.start_new_activation()?;
+        let prekeys_published = client
+            .refresh_prekeys(TAKE_OVER_PREKEYS, TAKE_OVER_PREKEY_TTL)
+            .await?;
+        client.publish_identity(true).await?;
+        Ok::<_, CommandError>(TakeOverResult {
+            prekeys_published,
+            prekeys_retired,
+        })
+    }
+    .await;
+    match attempt {
+        Ok(result) => {
+            let mut cfg = state
+                .load_identity_config(&username)
+                .map_err(CommandError::from)?;
+            cfg.not_in_use_here = false;
+            state
+                .save_identity_config(&username, &cfg)
+                .map_err(CommandError::from)?;
+            Ok(result)
+        }
+        Err(e) => {
+            in_use.store(false, Ordering::SeqCst);
+            Err(e)
+        }
+    }
+}
+
+/// Stop every computer, this one included, from writing for the unlocked
+/// account. Registers a new login key with the node and throws it away, so
+/// no computer holds a working key until "Use it here" is pressed on one.
+/// The account name stays tied to this account's signing key.
+#[tauri::command]
+pub async fn sign_out_everywhere(
+    state: State<'_, AppState>,
+    passphrase: String,
+) -> CommandResult<()> {
+    let (username, name, domain) = {
+        let guard = state.active.read().await;
+        let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
+        (
+            active.username.clone(),
+            active.name.clone(),
+            active.domain.clone(),
+        )
+    };
+    let cfg = state
+        .load_identity_config(&username)
+        .map_err(CommandError::from)?;
+    let endpoint = saved_endpoint(&cfg)?;
+    // The new key replaces every computer's on the node, and is dropped
+    // here without being stored.
+    drop(
+        mint_tsig(&state, endpoint, format!("{name}@{domain}"), passphrase)
+            .await
+            .map_err(mint_error)?,
+    );
+    finish_sign_out(&state).await
+}
+
+/// The part of "Sign out every computer" after the key was replaced on the
+/// node: forget this computer's copy and mark it not in use.
+pub(crate) async fn finish_sign_out(state: &AppState) -> CommandResult<()> {
+    let username = {
+        let guard = state.active.read().await;
+        let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
+        active.in_use.store(false, Ordering::SeqCst);
+        active.username.clone()
+    };
+    crate::tsig_secret::delete(&state.identity_dir(&username), &username)?;
+    let mut cfg = state
+        .load_identity_config(&username)
+        .map_err(CommandError::from)?;
+    cfg.not_in_use_here = true;
+    state
+        .save_identity_config(&username, &cfg)
+        .map_err(CommandError::from)
+}
+
+/// A node limiting registrations answers 429; say what to do about it.
+/// Every other registration failure passes through unchanged.
+fn mint_error(e: CommandError) -> CommandError {
+    let status = e
+        .details
+        .as_ref()
+        .and_then(|d| d.get("http_status"))
+        .and_then(serde_json::Value::as_u64);
+    if e.kind == "registration_failed" && status == Some(429) {
+        CommandError::new("rate_limited", RATE_LIMITED)
+    } else {
+        e
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::atomic::AtomicBool;
+
+    use async_trait::async_trait;
+    use dnsmesh_client::{DmpClient, DmpClientConfig};
+    use dnsmesh_core::prekeys::Prekey;
+    use dnsmesh_net::{DnsRecordReader, DnsRecordWriter, GatedWriter, InMemoryDnsStore, NetError};
+    use tauri::Manager;
+    use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+
+    use crate::state::{ActiveClient, IdentityConfig, PublishConfig, RefreshableReader};
+
+    const USER: &str = "alice";
+    const DOMAIN: &str = "mesh.local";
+
+    /// Writes to the store until `fail` is set; then the node refuses
+    /// every write for a reason that is not a login refusal.
+    struct Switchable {
+        store: Arc<InMemoryDnsStore>,
+        fail: AtomicBool,
+    }
+
+    #[async_trait]
+    impl DnsRecordWriter for Switchable {
+        async fn publish_txt_record(&self, n: &str, v: &str, t: u32) -> Result<bool, NetError> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(refused(n));
+            }
+            self.store.publish_txt_record(n, v, t).await
+        }
+        async fn delete_txt_record(&self, n: &str, v: Option<&str>) -> Result<bool, NetError> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(refused(n));
+            }
+            self.store.delete_txt_record(n, v).await
+        }
+        async fn replace_txt_rrset(&self, n: &str, v: &[String], t: u32) -> Result<bool, NetError> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(refused(n));
+            }
+            self.store.replace_txt_rrset(n, v, t).await
+        }
+    }
+
+    fn refused(name: &str) -> NetError {
+        NetError::UpdateRejected {
+            name: name.to_string(),
+            server: "192.0.2.1:53".into(),
+            rcode: "SERVFAIL".into(),
+        }
+    }
+
+    fn writer(store: &Arc<InMemoryDnsStore>) -> Arc<Switchable> {
+        Arc::new(Switchable {
+            store: Arc::clone(store),
+            fail: AtomicBool::new(false),
+        })
+    }
+
+    fn publish_block(state: &AppState, endpoint: Option<&str>) -> PublishConfig {
+        PublishConfig {
+            zone: DOMAIN.into(),
+            server: "192.0.2.1:53".into(),
+            tsig_key_name: "key1".into(),
+            tsig_algorithm: "hmac-sha256".into(),
+            tsig_secret_path: state.identity_dir(USER).join("tsig.key"),
+            endpoint: endpoint.map(str::to_string),
+        }
+    }
+
+    /// An app whose unlocked identity writes through a gate to `inner`,
+    /// with the gate and the config both saying "not in use here", and
+    /// with `old` prekeys already published (as an imported copy has).
+    async fn copied_computer(
+        inner: Arc<Switchable>,
+        endpoint: Option<&str>,
+    ) -> (tauri::App<MockRuntime>, Arc<AtomicBool>, HashSet<u32>) {
+        let store = Arc::clone(&inner.store);
+        let dir = tempfile::tempdir().unwrap().keep();
+        let app = mock_builder()
+            .manage(AppState::new(dir))
+            .build(mock_context(noop_assets()))
+            .expect("mock app builds");
+        let state = app.state::<AppState>();
+
+        // Prekeys made before the copy, published while in use.
+        let in_use = Arc::new(AtomicBool::new(true));
+        let writer: Arc<dyn DnsRecordWriter> =
+            Arc::new(GatedWriter::new(inner.clone(), Arc::clone(&in_use)));
+        let client = DmpClient::new(DmpClientConfig {
+            username: USER.into(),
+            passphrase: "passphrase-for-alice".into(),
+            domain: DOMAIN.into(),
+            kdf_salt: Some(b"alice-salt-0123456789".to_vec()),
+            db_path: None,
+            writer,
+            reader: store.clone(),
+            rotation_chain_enabled: false,
+        })
+        .await
+        .unwrap();
+        client.refresh_prekeys(10, 7200).await.unwrap();
+        let old: HashSet<u32> = advertised(&store, &client).await;
+        assert_eq!(old.len(), 10);
+        in_use.store(false, Ordering::SeqCst);
+
+        state
+            .save_identity_config(
+                USER,
+                &IdentityConfig {
+                    publish: Some(publish_block(&state, endpoint)),
+                    not_in_use_here: true,
+                    ..IdentityConfig::default()
+                },
+            )
+            .unwrap();
+        *state.active.write().await = Some(ActiveClient {
+            client: Arc::new(client),
+            username: USER.into(),
+            name: USER.into(),
+            domain: DOMAIN.into(),
+            publish_configured: true,
+            refreshable_reader: Arc::new(RefreshableReader::new(store.clone())),
+            claim_via: Vec::new(),
+            in_use: Arc::clone(&in_use),
+        });
+        (app, in_use, old)
+    }
+
+    async fn advertised(store: &InMemoryDnsStore, client: &DmpClient) -> HashSet<u32> {
+        let name = dnsmesh_core::prekeys::prekey_rrset_name(USER, DOMAIN);
+        let spk = client.ed25519_signing_public_key_hex();
+        let spk = <[u8; 32]>::try_from(hex::decode(spk).unwrap()).unwrap();
+        store
+            .query_txt_record(&name)
+            .await
+            .unwrap()
+            .unwrap_or_default()
+            .iter()
+            .map(|r| Prekey::parse_and_verify(r, &spk).unwrap().prekey_id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn take_over_publishes_only_fresh_prekeys_and_marks_in_use() {
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, in_use, old) =
+            copied_computer(writer(&store), Some("https://node.example")).await;
+        let state = app.state::<AppState>();
+
+        let result = finish_take_over(&state).await.expect("take over");
+        assert_eq!(result.prekeys_published, TAKE_OVER_PREKEYS);
+        assert_eq!(result.prekeys_retired, 10);
+
+        let client = Arc::clone(&state.active.read().await.as_ref().unwrap().client);
+        let now = advertised(&store, &client).await;
+        assert_eq!(now.len(), TAKE_OVER_PREKEYS as usize);
+        assert!(
+            now.is_disjoint(&old),
+            "a prekey the other computer also holds is still advertised"
+        );
+        assert!(in_use.load(Ordering::SeqCst), "the gate must be open now");
+        assert!(
+            !state.load_identity_config(USER).unwrap().not_in_use_here,
+            "the next unlock must start in use"
+        );
+        let id_name = dnsmesh_core::identity::identity_domain(USER, DOMAIN);
+        assert!(
+            store.query_txt_record(&id_name).await.unwrap().is_some(),
+            "the identity record must be republished"
+        );
+    }
+
+    #[tokio::test]
+    async fn take_over_failing_after_mint_stays_not_in_use() {
+        let store = Arc::new(InMemoryDnsStore::new());
+        let inner = writer(&store);
+        let (app, in_use, _old) =
+            copied_computer(inner.clone(), Some("https://node.example")).await;
+        inner.fail.store(true, Ordering::SeqCst);
+        let state = app.state::<AppState>();
+
+        finish_take_over(&state)
+            .await
+            .expect_err("a node refusing every write must fail the take-over");
+        assert!(
+            !in_use.load(Ordering::SeqCst),
+            "a failed take-over left this computer writing"
+        );
+        assert!(state.load_identity_config(USER).unwrap().not_in_use_here);
+    }
+
+    #[tokio::test]
+    async fn take_over_without_endpoint_is_a_validation_error() {
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, in_use, _old) = copied_computer(writer(&store), None).await;
+
+        let err = take_over_here(app.state(), "passphrase-for-alice".into())
+            .await
+            .expect_err("no endpoint, nothing to register with");
+        assert_eq!(err.kind, "validation");
+        assert_eq!(err.message, NO_ENDPOINT);
+        assert!(!in_use.load(Ordering::SeqCst));
+        let state = app.state::<AppState>();
+        assert!(state.load_identity_config(USER).unwrap().not_in_use_here);
+    }
+
+    #[tokio::test]
+    async fn sign_out_everywhere_forgets_the_secret() {
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, in_use, _old) =
+            copied_computer(writer(&store), Some("https://node.example")).await;
+        let state = app.state::<AppState>();
+        // In use before signing out, with a secret on disk.
+        in_use.store(true, Ordering::SeqCst);
+        let mut cfg = state.load_identity_config(USER).unwrap();
+        cfg.not_in_use_here = false;
+        state.save_identity_config(USER, &cfg).unwrap();
+        let secret = crate::tsig_secret::plaintext_path(&state.identity_dir(USER));
+        std::fs::write(&secret, b"base64:c2VjcmV0").unwrap();
+
+        finish_sign_out(&state).await.expect("sign out");
+        assert!(!secret.exists(), "this computer still holds a login key");
+        assert!(!in_use.load(Ordering::SeqCst));
+        assert!(state.load_identity_config(USER).unwrap().not_in_use_here);
+    }
+
+    /// Registering from Settings also mints a key that replaces every
+    /// other computer's, so it is a take-over too: this computer is in use
+    /// afterwards, and no prekey from before is ever published again.
+    #[tokio::test]
+    async fn settings_reregister_starts_new_activation() {
+        use crate::commands::identity::{UpdatePublishArgs, update_publish_config};
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, in_use, old) =
+            copied_computer(writer(&store), Some("https://node.example")).await;
+        let state = app.state::<AppState>();
+        let client = Arc::clone(&state.active.read().await.as_ref().unwrap().client);
+
+        update_publish_config(
+            UpdatePublishArgs {
+                username: USER.into(),
+                publish: Some(PublishConfigInput {
+                    zone: DOMAIN.into(),
+                    server: "192.0.2.1:53".into(),
+                    tsig_key_name: "key2".into(),
+                    tsig_algorithm: "hmac-sha256".into(),
+                    tsig_secret_path: String::new(),
+                    tsig_secret_base64: Some("c2VjcmV0".into()),
+                    endpoint: Some("https://node.example".into()),
+                }),
+                resolvers: None,
+                claim_via: None,
+            },
+            app.state(),
+        )
+        .await
+        .expect("saving a freshly minted key");
+        assert!(
+            !state.load_identity_config(USER).unwrap().not_in_use_here,
+            "a fresh key makes this the computer in use"
+        );
+
+        in_use.store(true, Ordering::SeqCst);
+        client.refresh_prekeys(5, 3600).await.unwrap();
+        let now = advertised(&store, &client).await;
+        assert_eq!(now.len(), 5);
+        assert!(
+            now.is_disjoint(&old),
+            "a prekey from before was published again"
+        );
+    }
+
+    /// After "Sign out every computer" this computer holds no key, so the
+    /// identity unlocks without publishing; the banner must still offer
+    /// "Use it here" rather than hide because nothing is configured.
+    #[tokio::test]
+    async fn status_after_sign_out_is_not_in_use() {
+        use crate::commands::identity::handover_status;
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, _in_use, _old) =
+            copied_computer(writer(&store), Some("https://node.example")).await;
+        let state = app.state::<AppState>();
+        state
+            .active
+            .write()
+            .await
+            .as_mut()
+            .unwrap()
+            .publish_configured = false;
+        assert!(!handover_status(app.state()).await.unwrap().in_use_here);
+
+        let mut cfg = state.load_identity_config(USER).unwrap();
+        cfg.not_in_use_here = false;
+        state.save_identity_config(USER, &cfg).unwrap();
+        state
+            .active
+            .read()
+            .await
+            .as_ref()
+            .unwrap()
+            .in_use
+            .store(true, Ordering::SeqCst);
+        assert!(handover_status(app.state()).await.unwrap().in_use_here);
+    }
+
+    #[test]
+    fn rate_limit_is_a_rate_limited_error() {
+        let node = CommandError::with_details(
+            "registration_failed",
+            "tsig-confirm failed: HTTP 429 Too Many Requests",
+            serde_json::json!({ "stage": "confirm", "http_status": 429 }),
+        );
+        let e = mint_error(node);
+        assert_eq!(e.kind, "rate_limited");
+        assert_eq!(e.message, RATE_LIMITED);
+        let other = CommandError::with_details(
+            "registration_failed",
+            "node rejected the signature (401). Re-check the passphrase.",
+            serde_json::json!({ "stage": "confirm", "http_status": 401 }),
+        );
+        assert_eq!(mint_error(other).kind, "registration_failed");
+    }
+}

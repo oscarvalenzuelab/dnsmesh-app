@@ -660,9 +660,21 @@ pub struct RegisteredTsig {
 /// An unlocked identity is not required — the create-identity flow
 /// calls this before any state is unlocked.
 #[tauri::command]
-#[allow(clippy::too_many_lines)] // multi-stage HTTP dance reads cleanest as one fn
 pub async fn register_tsig(
     state: State<'_, AppState>,
+    endpoint: String,
+    subject: String,
+    passphrase: String,
+) -> CommandResult<RegisteredTsig> {
+    mint_tsig(&state, endpoint, subject, passphrase).await
+}
+
+/// The registration itself, callable from other commands ("Use it here",
+/// "Sign out every computer"). The node replaces the account's login key
+/// with the one it returns.
+#[allow(clippy::too_many_lines)] // multi-stage HTTP dance reads cleanest as one fn
+pub(crate) async fn mint_tsig(
+    state: &AppState,
     endpoint: String,
     subject: String,
     passphrase: String,

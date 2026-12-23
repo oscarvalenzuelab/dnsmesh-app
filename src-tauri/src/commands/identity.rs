@@ -786,7 +786,7 @@ const TSIG_SECRET_FILE: &str = "tsig.key";
 /// Decide the on-disk `tsig_secret_path`, materialising the secret file
 /// if the caller passed raw bytes via `tsig_secret_base64`. Refuses if
 /// both fields are empty.
-fn materialise_publish_block(
+pub(crate) fn materialise_publish_block(
     state: &AppState,
     username: &str,
     storage_key: &[u8],
@@ -853,6 +853,15 @@ pub async fn update_publish_config(
     // Configuring publish requires the identity to be unlocked: the TSIG
     // secret is stored under its at-rest key on platforms without a
     // credential store, and there is no way to derive that while locked.
+    // A secret supplied here was just minted (Settings' Register): the
+    // node replaced every other computer's key with it, so this computer is
+    // the one in use from now on.
+    let fresh_key = args.publish.as_ref().is_some_and(|p| {
+        p.tsig_secret_base64
+            .as_deref()
+            .is_some_and(|b| !b.trim().is_empty())
+    });
+    let mut active_client = None;
     let publish = match args.publish {
         Some(p) => {
             let storage_key = {
@@ -868,6 +877,7 @@ pub async fn update_publish_config(
                         ),
                     ));
                 }
+                active_client = Some(Arc::clone(&active.client));
                 active.client.storage_key()
             };
             Some(materialise_publish_block(
@@ -917,9 +927,15 @@ pub async fn update_publish_config(
         verifier_spk_hex: prior.verifier_spk_hex,
         claim_via,
         // Carried over for the same reason: saving settings must not make
-        // a computer that is not in use start writing.
-        not_in_use_here: prior.not_in_use_here,
+        // a computer that is not in use start writing. Only a fresh key
+        // makes it the one in use.
+        not_in_use_here: prior.not_in_use_here && !fresh_key,
     };
+    if fresh_key && let Some(client) = active_client.as_ref() {
+        // Prekeys from before may also be on the computer that was in use;
+        // they keep opening old messages and are never published again.
+        client.start_new_activation()?;
+    }
     state
         .save_identity_config(&username, &cfg)
         .map_err(CommandError::from)?;
@@ -1099,8 +1115,8 @@ pub struct HandoverStatus {
 }
 
 /// Report whether this computer is the one in use for the unlocked
-/// identity. `in_use_here: true` when nothing is unlocked or publishing
-/// is not configured, since there is nothing to hand over then.
+/// identity. `in_use_here: true` when nothing is unlocked or the account
+/// has no publish block, since there is nothing to hand over then.
 #[tauri::command]
 pub async fn handover_status(state: State<'_, AppState>) -> CommandResult<HandoverStatus> {
     let guard = state.active.read().await;
@@ -1112,7 +1128,16 @@ pub async fn handover_status(state: State<'_, AppState>) -> CommandResult<Handov
             }
             here
         }
-        _ => true,
+        // No working key here, but the account has a publish block and is
+        // marked not in use: signed out, or the key never came across.
+        // "Use it here" is still the way back.
+        Some(active) => {
+            let cfg = state
+                .load_identity_config(&active.username)
+                .map_err(CommandError::from)?;
+            !(cfg.not_in_use_here && cfg.publish.is_some())
+        }
+        None => true,
     };
     Ok(HandoverStatus { in_use_here })
 }
