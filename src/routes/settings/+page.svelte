@@ -365,7 +365,8 @@
       await refreshActiveIdentity();
       registerSuccess =
         `Registered with ${result.endpoint} and saved. ` +
-        `TSIG key ${result.key_name} is on disk. Unlock again to start publishing.`;
+        `TSIG key ${result.key_name} is on disk. Unlock again. If this account was imported ` +
+        `or signed out here, press Use it here after unlocking to start publishing.`;
     } catch (err) {
       registerError = isCommandError(err) ? err.message : String(err);
     } finally {

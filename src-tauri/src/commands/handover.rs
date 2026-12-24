@@ -128,6 +128,7 @@ pub async fn take_over_here(
     // The writer holds the old key and cannot be swapped in place, so
     // unlock again to build one with the new key. It starts gated, because
     // the config still says not in use.
+    let username_for_finish = username.clone();
     init_or_unlock(
         InitOrUnlockArgs {
             username,
@@ -138,7 +139,7 @@ pub async fn take_over_here(
         state.clone(),
     )
     .await?;
-    finish_take_over(&state).await
+    finish_take_over(&state, &username_for_finish).await
 }
 
 /// The registration endpoint saved for the account.
@@ -167,39 +168,50 @@ fn check_zone(registered: &RegisteredTsig, domain: &str) -> CommandResult<()> {
 
 /// The part of "Use it here" after the new key is saved and the client was
 /// rebuilt with it. Split out so it can be tested without a node.
-pub(crate) async fn finish_take_over(state: &AppState) -> CommandResult<TakeOverResult> {
-    let (client, username, in_use) = {
+/// `username` is the identity the take-over is for. If another one became
+/// active while it unlocked, nothing is opened.
+pub(crate) async fn finish_take_over(
+    state: &AppState,
+    username: &str,
+) -> CommandResult<TakeOverResult> {
+    let (client, in_use) = {
         let guard = state.active.read().await;
         let active = guard.as_ref().ok_or_else(CommandError::not_initialized)?;
+        if active.username != username {
+            return Err(CommandError::new(
+                "identity_changed",
+                format!(
+                    "Another identity was opened while {username} was unlocking. Unlock \
+                     {username} and press Use it here again."
+                ),
+            ));
+        }
         if !active.publish_configured {
             return Err(CommandError::new(
                 "publish_unconfigured",
                 "no publish (TSIG) block configured for this identity",
             ));
         }
-        (
-            Arc::clone(&active.client),
-            active.username.clone(),
-            Arc::clone(&active.in_use),
-        )
+        (Arc::clone(&active.client), Arc::clone(&active.in_use))
     };
+    // Every prekey already here may also be on the other computer: keep
+    // them for old messages, never publish them again. Done while the gate
+    // is still shut, so no background refresh can publish one in between.
+    let prekeys_retired = client.start_new_activation()?;
     in_use.store(true, Ordering::SeqCst);
     // Everything that can fail is inside, saving the result included, so a
     // reported failure always leaves the gate closed.
     let attempt = async {
-        // Every prekey already here may also be on the other computer:
-        // keep them for old messages, never publish them again.
-        let prekeys_retired = client.start_new_activation()?;
         let prekeys_published = client
             .refresh_prekeys(TAKE_OVER_PREKEYS, TAKE_OVER_PREKEY_TTL)
             .await?;
         client.publish_identity(true).await?;
         let mut cfg = state
-            .load_identity_config(&username)
+            .load_identity_config(username)
             .map_err(CommandError::from)?;
         cfg.not_in_use_here = false;
         state
-            .save_identity_config(&username, &cfg)
+            .save_identity_config(username, &cfg)
             .map_err(CommandError::from)?;
         Ok::<_, CommandError>(TakeOverResult {
             prekeys_published,
@@ -451,7 +463,7 @@ mod tests {
             copied_computer(writer(&store), Some("https://node.example")).await;
         let state = app.state::<AppState>();
 
-        let result = finish_take_over(&state).await.expect("take over");
+        let result = finish_take_over(&state, USER).await.expect("take over");
         assert_eq!(result.prekeys_published, TAKE_OVER_PREKEYS);
         assert_eq!(result.prekeys_retired, 10);
 
@@ -483,7 +495,7 @@ mod tests {
         inner.fail.store(true, Ordering::SeqCst);
         let state = app.state::<AppState>();
 
-        let err = finish_take_over(&state)
+        let err = finish_take_over(&state, USER)
             .await
             .expect_err("a node refusing every write must fail the take-over");
         assert!(
@@ -626,7 +638,7 @@ mod tests {
         std::fs::remove_file(&cfg).unwrap();
         std::fs::create_dir(&cfg).unwrap();
 
-        finish_take_over(&state)
+        finish_take_over(&state, USER)
             .await
             .expect_err("the config cannot be written");
         assert!(
@@ -746,6 +758,21 @@ mod tests {
             .await
             .expect_err("the config cannot be written");
         assert!(secret.exists(), "the key was deleted with nothing recorded");
+    }
+
+    /// Another identity became active while "Use it here" unlocked: its
+    /// gate must stay shut and nothing may be published for it.
+    #[tokio::test]
+    async fn take_over_for_another_identity_opens_nothing() {
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, in_use, _old) =
+            copied_computer(writer(&store), Some("https://node.example")).await;
+        let state = app.state::<AppState>();
+        let err = finish_take_over(&state, "bob")
+            .await
+            .expect_err("alice is active, not bob");
+        assert_eq!(err.kind, "identity_changed");
+        assert!(!in_use.load(Ordering::SeqCst));
     }
 
     #[test]

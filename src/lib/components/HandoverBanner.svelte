@@ -24,6 +24,13 @@
   let busy = $state(false);
   let failure = $state("");
 
+  // A passphrase typed for one account must not be sent for another.
+  $effect(() => {
+    void $activeIdentity?.username;
+    passphrase = "";
+    failure = "";
+  });
+
   async function useItHere() {
     if (!passphrase) {
       failure = "Enter your passphrase first.";
