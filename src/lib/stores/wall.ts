@@ -110,6 +110,35 @@ export async function loadWall(): Promise<void> {
   }
 }
 
+/// Set `store` to `value` only when it differs, so a check that found
+/// nothing new leaves the screen alone.
+function setIfChanged<T>(store: { set: (v: T) => void }, now: T, value: T): void {
+  if (JSON.stringify(now) !== JSON.stringify(value)) store.set(value);
+}
+
+/// Look for new posts on a wall that already loaded, without disturbing what
+/// is on screen: nothing changes when nothing is new, and a failure leaves
+/// the wall as it is to be tried again next time.
+export async function refreshWall(): Promise<void> {
+  if (!get(wallLoaded)) return;
+  const start = session;
+  const load = ++loads;
+  try {
+    const identity = currentIdentity();
+    const [policy, feed] = await Promise.all([
+      api.wallPolicy(identity),
+      api.wallFeed(identity),
+    ]);
+    if (session !== start || loads !== load) return;
+    setIfChanged(wallPolicy, get(wallPolicy), policy);
+    setIfChanged(wallFeed, get(wallFeed), policy.available ? feed.posts : []);
+    setIfChanged(wallUnchecked, get(wallUnchecked), policy.available ? feed.unchecked : 0);
+    wallLoaded.set(policy.available);
+  } catch (err) {
+    console.warn("wall refresh failed", err);
+  }
+}
+
 /// Returns whether the post went out; `wallError` says why not. The draft is
 /// cleared only if it is still the text that was sent, for the same identity.
 export async function postToWall(text: string): Promise<boolean> {
