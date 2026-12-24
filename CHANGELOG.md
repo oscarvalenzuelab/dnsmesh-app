@@ -15,6 +15,8 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.24] - 2026-12-24
+
 ### Changed
 
 - Prekeys now refresh by themselves, on unlock and every hour after, and
