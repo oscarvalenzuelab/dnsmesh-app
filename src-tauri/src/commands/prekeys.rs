@@ -224,7 +224,7 @@ mod tests {
     async fn a_new_identity_gets_prekeys_without_a_button() {
         let store = Arc::new(InMemoryDnsStore::new());
         let client = alice(&store, true).await;
-        assert!(advertised(&store, &client).await.is_empty());
+        assert_eq!(advertised(&store, &client).await, Vec::<u64>::new());
 
         let outcome = run(&client, store.as_ref(), now()).await;
 
@@ -282,7 +282,7 @@ mod tests {
         let outcome = run(&copy, store.as_ref(), now()).await;
 
         assert_eq!(outcome, AutoRefreshResult::NotInUse);
-        assert!(advertised(&store, &in_use).await.is_empty());
+        assert_eq!(advertised(&store, &in_use).await, Vec::<u64>::new());
     }
 
     struct Unreachable;
@@ -306,6 +306,6 @@ mod tests {
             matches!(outcome, AutoRefreshResult::Failed { .. }),
             "{outcome:?}"
         );
-        assert!(advertised(&store, &client).await.is_empty());
+        assert_eq!(advertised(&store, &client).await, Vec::<u64>::new());
     }
 }

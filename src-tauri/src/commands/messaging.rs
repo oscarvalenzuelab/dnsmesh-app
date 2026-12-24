@@ -680,7 +680,7 @@ mod tests {
 
             assert_eq!(err.kind, "no_fresh_prekey");
             assert_eq!(err.details.as_ref().unwrap()["address"], "bob@mesh.example");
-            assert!(bob.receive_messages().await.unwrap().is_empty());
+            assert_eq!(bob.receive_messages().await.unwrap().len(), 0);
         }
 
         #[tokio::test]
