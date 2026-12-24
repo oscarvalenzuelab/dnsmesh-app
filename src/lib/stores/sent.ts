@@ -21,6 +21,7 @@ export interface SentRow {
   timestamp: number; // unix seconds
   plaintext_utf8: string;
   group?: SentGroup | null; // set when written to a group
+  forward_secret?: boolean | null; // false when sent without forward secrecy
 }
 
 // Numbers are hours. Max retention is capped at 24h by product policy —

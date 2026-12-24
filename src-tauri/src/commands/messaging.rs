@@ -49,6 +49,10 @@ pub struct SendMessageArgs {
     /// How long the message waits for the recipient. The SDK refuses a
     /// value outside the range it supports.
     pub ttl_seconds: u64,
+    /// Send even if the recipient has no fresh prekeys, to their long-term
+    /// key, without forward secrecy. Set only after the user said so.
+    #[serde(default)]
+    pub allow_long_term_key: bool,
 }
 
 /// Result of [`send_message`] — the 16-byte message ID, hex-encoded for JS.
@@ -67,6 +71,9 @@ pub struct SendMessageResult {
     /// instead of per message.
     #[serde(default)]
     pub unreachable_zones: Vec<String>,
+    /// False when the message went to the recipient's long-term key, so it
+    /// has no forward secrecy.
+    pub forward_secret: bool,
 }
 
 #[tauri::command]
@@ -113,6 +120,7 @@ pub async fn send_message(
     let options = SendOptions {
         ttl_seconds: args.ttl_seconds,
         claim_via: &providers,
+        allow_long_term_key: args.allow_long_term_key,
     };
     let sent = client
         .send(args.recipient.trim(), args.plaintext.as_bytes(), &options)
@@ -164,6 +172,7 @@ pub async fn send_message(
             Vec::new()
         },
         unreachable_zones: opportunistic,
+        forward_secret: sent.forward_secret,
     })
 }
 
@@ -592,6 +601,107 @@ pub async fn receive_messages_diagnostic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod no_fresh_prekey {
+        use std::sync::atomic::AtomicBool;
+
+        use dnsmesh_client::DmpClientConfig;
+        use dnsmesh_net::InMemoryDnsStore;
+        use tauri::Manager;
+        use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+
+        use crate::state::{ActiveClient, RefreshableReader};
+
+        use super::*;
+
+        const ZONE: &str = "mesh.example";
+
+        async fn person(name: &str, store: &Arc<InMemoryDnsStore>) -> DmpClient {
+            let client = DmpClient::new(DmpClientConfig {
+                username: name.into(),
+                passphrase: format!("passphrase-for-{name}"),
+                domain: ZONE.into(),
+                kdf_salt: Some(format!("{name}-salt-0123456789").into_bytes()),
+                db_path: None,
+                writer: store.clone(),
+                reader: store.clone(),
+                rotation_chain_enabled: false,
+            })
+            .await
+            .unwrap();
+            client.publish_identity(true).await.unwrap();
+            client
+        }
+
+        /// Alice unlocked in the app with bob pinned. Bob has prekeys only
+        /// when `bob_has_prekeys`.
+        async fn app(bob_has_prekeys: bool) -> (tauri::App<MockRuntime>, DmpClient) {
+            let store = Arc::new(InMemoryDnsStore::new());
+            let alice = person("alice", &store).await;
+            let bob = person("bob", &store).await;
+            if bob_has_prekeys {
+                bob.refresh_prekeys(4, 0).await.unwrap();
+            }
+            let contact = alice.fetch_identity("bob@mesh.example").await.unwrap();
+            alice.add_contact(contact).await.unwrap();
+            let app = mock_builder()
+                .manage(AppState::new(tempfile::tempdir().unwrap().keep()))
+                .build(mock_context(noop_assets()))
+                .unwrap();
+            *app.state::<AppState>().active.write().await = Some(ActiveClient {
+                client: Arc::new(alice),
+                username: "alice".into(),
+                name: "alice".into(),
+                domain: ZONE.into(),
+                publish_configured: true,
+                refreshable_reader: Arc::new(RefreshableReader::new(store.clone())),
+                claim_via: Vec::new(),
+                in_use: Arc::new(AtomicBool::new(true)),
+            });
+            (app, bob)
+        }
+
+        fn to_bob(allow_long_term_key: bool) -> SendMessageArgs {
+            SendMessageArgs {
+                identity: "alice".into(),
+                recipient: "bob@mesh.example".into(),
+                plaintext: "hi bob".into(),
+                ttl_seconds: 3600,
+                allow_long_term_key,
+            }
+        }
+
+        /// The composer needs the kind and the address to ask "send anyway".
+        #[tokio::test]
+        async fn a_recipient_without_prekeys_is_asked_about_first() {
+            let (app, bob) = app(false).await;
+
+            let err = send_message(to_bob(false), app.state()).await.unwrap_err();
+
+            assert_eq!(err.kind, "no_fresh_prekey");
+            assert_eq!(err.details.as_ref().unwrap()["address"], "bob@mesh.example");
+            assert!(bob.receive_messages().await.unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn send_anyway_arrives_and_is_marked() {
+            let (app, bob) = app(false).await;
+
+            let sent = send_message(to_bob(true), app.state()).await.unwrap();
+
+            assert!(!sent.forward_secret);
+            assert_eq!(bob.receive_messages().await.unwrap().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_recipient_with_prekeys_is_sent_with_forward_secrecy() {
+            let (app, _bob) = app(true).await;
+
+            let sent = send_message(to_bob(false), app.state()).await.unwrap();
+
+            assert!(sent.forward_secret);
+        }
+    }
 
     #[test]
     fn inbox_message_view_round_trips_hex() {

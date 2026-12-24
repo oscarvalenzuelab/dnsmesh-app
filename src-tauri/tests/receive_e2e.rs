@@ -10,7 +10,7 @@ use dnsmesh_app_lib::commands::identity::{InitOrUnlockArgs, init_or_unlock, lock
 use dnsmesh_app_lib::commands::inbox::inbox_load;
 use dnsmesh_app_lib::commands::messaging::receive_messages;
 use dnsmesh_app_lib::state::AppState;
-use dnsmesh_client::{Contact, DmpClient, DmpClientConfig};
+use dnsmesh_client::{Contact, DmpClient, DmpClientConfig, SendOptions};
 use dnsmesh_net::{DnsRecordReader, InMemoryDnsStore, NetError};
 use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 use tauri::{App, Manager};
@@ -87,8 +87,14 @@ async fn alice_with_mail(root: &std::path::Path) -> (App<MockRuntime>, Arc<Gated
     .await
     .unwrap();
     sender.add_contact(alice).await.unwrap();
+    // Alice publishes no prekeys here, and this test is about receiving,
+    // so send to her long-term key on purpose.
+    let options = SendOptions {
+        allow_long_term_key: true,
+        ..SendOptions::default()
+    };
     sender
-        .send_message("alice", b"do not lose me")
+        .send("alice", b"do not lose me", &options)
         .await
         .unwrap();
     (app, reader)

@@ -6,6 +6,7 @@
   import {
     activeIdentity,
     clearIdentityHealth,
+    inUseHere,
     noteRepublish,
     refreshActiveIdentity,
     refreshPublishedStatus,
@@ -113,6 +114,45 @@
     );
   }
 
+  // Prekey upkeep. The backend checks DNS and only writes when the
+  // prekeys are few or within two days of running out, and only on the
+  // computer in use, so an hourly check is cheap. Without it a new
+  // identity had no prekeys until somebody pressed a button, and senders
+  // would be asked to give up forward secrecy.
+  let prekeyHandle: ReturnType<typeof setInterval> | null = null;
+  const PREKEY_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+
+  async function runPrekeyCheck() {
+    try {
+      const who = get(activeIdentity)?.username;
+      const res = await api.maybeRefreshPrekeys();
+      if (get(activeIdentity)?.username !== who) return;
+      if (res.action === "refreshed") {
+        // Clears the "prekeys run out" warning.
+        void refreshPublishedStatus();
+      } else if (res.action === "not_in_use") {
+        inUseHere.set(false);
+      } else if (res.action === "failed") {
+        console.warn("[prekeys] refresh failed:", res.reason);
+      }
+    } catch (err) {
+      console.warn("[prekeys] threw:", err);
+    }
+  }
+
+  function startPrekeyUpkeep() {
+    if (prekeyHandle !== null) return;
+    void runPrekeyCheck();
+    prekeyHandle = setInterval(() => void runPrekeyCheck(), PREKEY_CHECK_INTERVAL_MS);
+  }
+
+  function stopPrekeyUpkeep() {
+    if (prekeyHandle !== null) {
+      clearInterval(prekeyHandle);
+      prekeyHandle = null;
+    }
+  }
+
   function stopRepublishHeartbeat() {
     if (republishHandle !== null) {
       clearInterval(republishHandle);
@@ -143,6 +183,7 @@
     void checkMail();
     startPolling();
     startRepublishHeartbeat();
+    startPrekeyUpkeep();
     return () => {
       stopPolling();
       clearInbox();
@@ -152,6 +193,7 @@
       clearWall();
       contacts.set([]);
       stopRepublishHeartbeat();
+      stopPrekeyUpkeep();
     };
   });
 

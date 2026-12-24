@@ -93,6 +93,10 @@ impl Person {
         })
         .await
         .unwrap();
+        // Group copies are only sealed to prekeys, never to the long-term
+        // key, so everyone needs some. Their writes are not the test's.
+        client.refresh_prekeys(8, 0).await.unwrap();
+        writer.writes.store(0, std::sync::atomic::Ordering::SeqCst);
         {
             let state = app.state::<AppState>();
             let mut guard = state.active.write().await;

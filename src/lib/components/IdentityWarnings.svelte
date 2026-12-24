@@ -51,8 +51,8 @@
         await api.publishIdentity();
         republishError.set(null);
       } else if (w.action === "refresh_prekeys") {
-        // Same defaults as the Refresh prekeys form: 50 keys, 24 hours.
-        await api.refreshPrekeys({ count: 50, ttl_seconds: 86400 });
+        // 50 keys at the library default lifetime (0), a week.
+        await api.refreshPrekeys({ count: 50, ttl_seconds: 0 });
       }
       await refreshPublishedStatus();
     } catch (err) {

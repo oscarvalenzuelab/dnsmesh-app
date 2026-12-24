@@ -358,6 +358,8 @@ pub async fn group_send(
             group_id_hex: args.group_id_hex.to_ascii_lowercase(),
             not_sent_to: to,
         }),
+        // Group copies never fall back to the long-term key.
+        forward_secret: None,
     };
     let msg_id_hex = row.msg_id_hex.clone();
     let _turn = OnItsWay::start(&msg_id_hex)?;

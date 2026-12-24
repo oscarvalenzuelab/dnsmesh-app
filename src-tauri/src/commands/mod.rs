@@ -17,5 +17,6 @@ pub mod inbox;
 pub mod intro;
 pub mod messaging;
 pub mod nodes;
+pub mod prekeys;
 pub mod sent;
 pub mod wall;

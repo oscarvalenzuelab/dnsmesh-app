@@ -45,6 +45,10 @@ pub struct SentRow {
     /// Set when this was written to a group. `recipient` is empty then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<SentGroup>,
+    /// `Some(false)` when it went to the recipient's long-term key, without
+    /// forward secrecy. Absent on rows from before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward_secret: Option<bool>,
 }
 
 /// Which group a sent message went to.
@@ -348,6 +352,7 @@ mod tests {
             timestamp: ts,
             plaintext_utf8: format!("message {id}"),
             group: None,
+            forward_secret: None,
         }
     }
 

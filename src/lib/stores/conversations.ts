@@ -52,6 +52,8 @@ export interface ChatMessage {
   key_conflict?: boolean;
   // Own group messages only: whose copy did not go out.
   not_sent_to?: string[];
+  // Own messages only: false when it went without forward secrecy.
+  forward_secret?: boolean;
 }
 
 export interface Conversation {
@@ -99,6 +101,7 @@ function outToMessage(row: SentRow): ChatMessage {
     plaintext_utf8: row.plaintext_utf8,
     direction: "out",
     read: true,
+    forward_secret: row.forward_secret ?? undefined,
   };
 }
 

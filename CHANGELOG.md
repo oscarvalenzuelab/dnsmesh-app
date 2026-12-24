@@ -15,6 +15,14 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+### Changed
+
+- Prekeys now refresh by themselves, on unlock and every hour after, and
+  only on the computer in use. They last a week instead of a day. (#91)
+- A message is never sent without forward secrecy unless you say so. When
+  someone has no fresh prekeys, the app tells you and offers "Send anyway",
+  and that message is marked in the chat. (dnsmesh-rs#59)
+
 ## [0.1.0-alpha.23] - 2026-12-23
 
 ### Added

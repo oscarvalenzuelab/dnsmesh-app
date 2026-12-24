@@ -222,6 +222,8 @@ export const api = {
   isIdentityPublished: (): Promise<PublishedStatus> =>
     invoke("is_identity_published"),
   identityHealth: (): Promise<IdentityHealth> => invoke("identity_health"),
+  maybeRefreshPrekeys: (): Promise<AutoRefreshResult> =>
+    invoke("maybe_refresh_prekeys"),
   maybeRepublishIdentity: (): Promise<MaybeRepublishResult> =>
     invoke("maybe_republish_identity"),
   // Moving the account between computers.
@@ -250,9 +252,10 @@ export const api = {
     recipient: string,
     plaintext: string,
     ttl_seconds: number,
+    allow_long_term_key = false,
   ): Promise<SendMessageResult> =>
     invoke("send_message", {
-      args: { identity, recipient, plaintext, ttl_seconds },
+      args: { identity, recipient, plaintext, ttl_seconds, allow_long_term_key },
     }),
   receiveMessages: (): Promise<ReceiveMessagesResult> =>
     invoke("receive_messages"),
@@ -393,8 +396,17 @@ export interface DeleteContactResult {
 
 // --- Messaging ------------------------------------------------------------
 
+export type AutoRefreshResult =
+  | { action: "refreshed"; published: number }
+  | { action: "fresh" }
+  | { action: "skipped" }
+  | { action: "not_in_use" }
+  | { action: "failed"; reason: string };
+
 export interface SendMessageResult {
   msg_id_hex: string;
+  /** False when it went to the recipient's long-term key, without forward secrecy. */
+  forward_secret: boolean;
   /**
    * Provider zones whose claim record could not be published. Empty on a
    * fully successful send. Non-empty means the message was delivered but a
