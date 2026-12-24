@@ -22,7 +22,13 @@
     requestCount,
     syncGroups,
   } from "$lib/stores/groups";
-  import { clearIntros, refreshIntros } from "$lib/stores/intros";
+  import { clearIntros } from "$lib/stores/intros";
+  import { watchRequests, type RequestNotice } from "$lib/stores/requestNotices";
+  import {
+    isPermissionGranted,
+    requestPermission,
+    sendNotification,
+  } from "@tauri-apps/plugin-notification";
   import { clearWall } from "$lib/stores/wall";
   import {
     api,
@@ -46,17 +52,31 @@
   let pollHandle: ReturnType<typeof setInterval> | null = null;
   const POLL_INTERVAL_MS = 60_000;
 
-  // Check for mail, then answer what groups want answered.
+  // Check for mail, then answer what groups want answered. Each check
+  // also brings in new requests.
   async function checkMail() {
     await pollInbox();
-    await refreshIntros().catch((err) => {
-      // Background badge refresh failures are non-fatal — log,
-      // keep last-known-good count. Foreground /intro refresh
-      // surfaces the same error in `listError` via its own try.
-      console.warn("intro background refresh failed", err);
-    });
     if (get(activeIdentity)) await syncGroups();
   }
+
+  // A system notification for a request that arrives while the app is not
+  // in front. It never carries the message.
+  async function showNotice(notice: RequestNotice) {
+    try {
+      let granted = await isPermissionGranted();
+      if (!granted) granted = (await requestPermission()) === "granted";
+      if (granted) sendNotification(notice);
+    } catch (err) {
+      console.warn("notification failed", err);
+    }
+  }
+
+  onMount(() =>
+    watchRequests({
+      inFront: () => document.visibilityState === "visible" && document.hasFocus(),
+      notify: (notice) => void showNotice(notice),
+    }),
+  );
 
   function startPolling() {
     if (pollHandle !== null) return;
@@ -468,6 +488,15 @@
           {/if}
         </div>
       {/if}
+      {#if $requestCount > 0 && page.url.pathname !== "/intro"}
+        <button
+          type="button"
+          class="requests-pill"
+          onclick={() => navTo("/intro")}
+        >
+          {$requestCount === 1 ? "1 new request" : `${$requestCount} new requests`}
+        </button>
+      {/if}
       <div class="overflow-wrap">
         <button
           type="button"
@@ -817,6 +846,18 @@
     align-items: center;
     justify-content: center;
     position: relative;
+  }
+  .requests-pill {
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 0.3rem 0.7rem;
+    border-radius: 999px;
+    border: none;
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+    font-size: 0.85rem;
+    cursor: pointer;
   }
   .hamburger-dot {
     position: absolute;

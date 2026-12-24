@@ -6,6 +6,7 @@ import { writable, get } from "svelte/store";
 import { api, type InboxRow } from "$lib/api";
 import { activeIdentity } from "$lib/stores/identity";
 import { refreshGroups } from "$lib/stores/groups";
+import { refreshIntros } from "$lib/stores/intros";
 
 export const inbox = writable<InboxRow[]>([]);
 export const inboxError = writable<string | null>(null);
@@ -100,6 +101,11 @@ async function pullMessages(start: number, username: string): Promise<number> {
       void refreshGroups().catch((err) =>
         console.warn("group refresh failed", err),
       );
+      // A first message from someone new waits under Requests. Every check
+      // looks, so it shows up without a trip to that page.
+      void refreshIntros().catch((err) =>
+        console.warn("request refresh failed", err),
+      );
     }
     // The backend has already saved these to the inbox of the identity the
     // check started with. After a lock or switch, the list on screen may
@@ -136,6 +142,13 @@ async function pullMessages(start: number, username: string): Promise<number> {
     onPollFailure();
     return 0;
   }
+}
+
+// Refresh on the Requests page: check for new mail, then read the list.
+// Reading alone shows only what an earlier check already brought in.
+export async function checkForRequests(): Promise<void> {
+  await pollInbox();
+  await refreshIntros();
 }
 
 // One `pollInbox` succeeded. Clear the failure counter and any "stale
