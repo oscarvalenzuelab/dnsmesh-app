@@ -256,6 +256,7 @@ mod tests {
         let client = alice(&store, true).await;
         run(&client, store.as_ref(), now()).await;
         let first = advertised_ids(&store, &client).await;
+        assert_eq!(first.len(), 50);
         let six_days_on = now() + 6 * DAY;
 
         let outcome = run(&client, store.as_ref(), six_days_on).await;
