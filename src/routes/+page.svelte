@@ -60,6 +60,9 @@
   // has a full address (so we know who to pin); cleared on any
   // successful send, conversation switch, or successful pin.
   let pinPromptAddress = $state<string | null>(null);
+  // Set when the recipient has no fresh prekeys, so the composer can offer
+  // to send anyway, without forward secrecy.
+  let longTermPromptAddress = $state<string | null>(null);
   let pinning = $state<boolean>(false);
 
   // Picker state for "+ New chat".
@@ -316,6 +319,7 @@
     replyTo = null;
     sendError = "";
     pinPromptAddress = null;
+    longTermPromptAddress = null;
     // Don't carry per-thread overflow state across a switch — a
     // half-armed "Yes, clear" from chat A would otherwise act on
     // chat B once it became active.
@@ -373,8 +377,11 @@
     switchTo(null);
   }
 
-  async function send() {
+  async function send(allowLongTermKey = false) {
     sendError = "";
+    // "Send anyway" is consent for one address only.
+    const approved = longTermPromptAddress;
+    longTermPromptAddress = null;
     const groupId = activeConversation?.groupId ?? null;
     if (!activeConversation || (!activeConversation.username && !groupId)) {
       sendError = "Pick a contact to send to.";
@@ -390,6 +397,10 @@
       : draft;
     if (!body.trim()) {
       sendError = "Message body must not be empty.";
+      return;
+    }
+    if (allowLongTermKey && approved !== recipient) {
+      sendError = "Not sent. Press Send again.";
       return;
     }
     // Snapshot the identity *before* the await — if the user locks or
@@ -413,6 +424,7 @@
             recipient,
             body,
             getMessageLifetime(identityAtSend),
+            allowLongTermKey,
           );
       // Only persist the sent row if that identity is still active. A
       // mid-send switch means the row belongs to a different per-
@@ -426,6 +438,8 @@
           recipient,
           timestamp: Math.floor(Date.now() / 1000),
           plaintext_utf8: body,
+          // Only recorded when it went without forward secrecy.
+          ...(result.forward_secret === false ? { forward_secret: false } : {}),
         });
       }
       // The message went out, but a claim that did not publish means an
@@ -459,6 +473,13 @@
           const why = isCommandError(err) ? err.message : String(err);
           sendError = `Your message to ${recipient} was not sent: ${why}`;
         }
+      } else if (isCommandError(err) && err.kind === "no_fresh_prekey") {
+        // Nothing was sent. Ask before sending to their long-term key.
+        longTermPromptAddress = recipient;
+        sendError =
+          `${recipient} has no fresh keys right now, so this message would not ` +
+          `have forward secrecy. They get new keys when they open DNSMesh. ` +
+          `You can wait, or send it anyway.`;
       } else if (isCommandError(err) && err.kind === "contact_not_found") {
         // Conversation opened from an accepted (not trusted) intro:
         // the message is in our inbox but the sender isn't pinned, so
@@ -970,6 +991,9 @@
                       >Reply</button>
                     {/if}
                   </div>
+                  {#if m.forward_secret === false}
+                    <div class="bubble-missing">Sent without forward secrecy.</div>
+                  {/if}
                   {#if m.not_sent_to?.length}
                     <div class="bubble-missing">
                       {#if retrying.includes(m.msg_id_hex)}
@@ -1049,6 +1073,14 @@
                     >
                       {pinning ? "Pinning…" : `Pin ${pinPromptAddress} and reply`}
                     </button>
+                  {/if}
+                  {#if longTermPromptAddress}
+                    <button
+                      type="button"
+                      class="pin-retry"
+                      onclick={() => void send(true)}
+                      disabled={sending}
+                    >Send anyway</button>
                   {/if}
                 </div>
               {/if}

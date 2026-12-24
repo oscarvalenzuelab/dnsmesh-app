@@ -74,6 +74,7 @@ pub fn run() {
             commands::identity::update_publish_config,
             commands::identity::is_identity_published,
             commands::identity::maybe_republish_identity,
+            commands::prekeys::maybe_refresh_prekeys,
             commands::identity::handover_status,
             commands::handover::take_over_here,
             commands::handover::sign_out_everywhere,

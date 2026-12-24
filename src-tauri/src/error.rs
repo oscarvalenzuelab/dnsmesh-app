@@ -94,6 +94,9 @@ impl From<dnsmesh_client::ClientError> for CommandError {
                 ),
                 json!({ "username": username, "addresses": addresses }),
             ),
+            CE::NoFreshPrekey { address } => {
+                Self::with_details("no_fresh_prekey", message, json!({ "address": address }))
+            }
             CE::Group(msg) => Self::new("group", msg),
             CE::InvalidWallPost(_) | CE::NotYourWallPost => Self::new("wall_invalid", message),
             CE::WallUsernameNotAllowed { username } => Self::with_details(

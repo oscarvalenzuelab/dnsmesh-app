@@ -128,7 +128,7 @@
 
   // Refresh prekeys.
   let prekeyCount = $state<number>(50);
-  let prekeyTtl = $state<number>(86400);
+  let prekeyTtl = $state<number>(604800);
 
   // Import-from-CLI form (collapsed by default).
   let showImportCli = $state<boolean>(false);

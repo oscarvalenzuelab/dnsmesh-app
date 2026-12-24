@@ -26,8 +26,9 @@ use crate::state::AppState;
 /// Prekeys published when this computer takes over. Matches the app's own
 /// refresh (`IdentityWarnings.svelte`).
 pub const TAKE_OVER_PREKEYS: u32 = 50;
-/// Their lifetime, in seconds. Matches the app's own refresh.
-pub const TAKE_OVER_PREKEY_TTL: u64 = 86_400;
+/// Their lifetime, in seconds. 0 means the library default, a week, the
+/// same as the app's own refresh.
+pub const TAKE_OVER_PREKEY_TTL: u64 = 0;
 
 /// Shown when the account has no saved registration endpoint.
 pub const NO_ENDPOINT: &str =
