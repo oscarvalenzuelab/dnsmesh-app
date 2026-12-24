@@ -62,10 +62,12 @@
   // A system notification for a request that arrives while the app is not
   // in front. It never carries the message.
   async function showNotice(notice: RequestNotice) {
+    const owner = get(activeIdentity)?.username;
     try {
       let granted = await isPermissionGranted();
       if (!granted) granted = (await requestPermission()) === "granted";
-      if (granted) sendNotification(notice);
+      // Not for an identity that was locked while permission was asked.
+      if (granted && get(activeIdentity)?.username === owner) sendNotification(notice);
     } catch (err) {
       console.warn("notification failed", err);
     }
@@ -494,7 +496,7 @@
           class="requests-pill"
           onclick={() => navTo("/intro")}
         >
-          {$requestCount === 1 ? "1 new request" : `${$requestCount} new requests`}
+          {$requestCount === 1 ? "1 request waiting" : `${$requestCount} requests waiting`}
         </button>
       {/if}
       <div class="overflow-wrap">

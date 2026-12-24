@@ -130,6 +130,7 @@ test("no notification while the app is in front", async () => {
   waiting = [intro(3), intro(4)];
   await refreshIntros();
   assert.equal(shown.length, 1);
+  assert.equal(shown[0].title, "New request", "the one seen in front is not told again");
   stop();
 });
 
@@ -178,4 +179,27 @@ test("invites waiting at unlock do not notify when the request list is read firs
   await refreshGroups();
   assert.deepEqual(shown, []);
   stop();
+});
+
+test("a new request notifies when the other list could not be read yet", async () => {
+  const { shown, stop } = watch();
+  await refreshIntros();
+  waiting = [intro(1)];
+  await refreshIntros();
+  assert.equal(shown.length, 1);
+  stop();
+});
+
+test("a read from before a switch and back does not land", async () => {
+  const slow = Promise.withResolvers();
+  api.introList = () => slow.promise;
+  const old = refreshIntros();
+  clearIntros();
+  activeIdentity.set({ username: "bob" });
+  activeIdentity.set({ username: "alice" });
+  api.introList = async () => [intro(2)];
+  await refreshIntros();
+  slow.resolve([]);
+  await old;
+  assert.deepEqual(get(intros).map((i) => i.intro_id), [2]);
 });

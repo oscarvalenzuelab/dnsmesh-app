@@ -22,7 +22,12 @@ export const introsLoadedFor = writable<string | null>(null);
 // in `listError`; the background poller in `+layout.svelte` calls this
 // through a `.catch()` that logs + drops, so a transient backend hiccup
 // in the badge refresh doesn't block the inbox poll.
+// Goes up with every clear, so a read that started before a lock or switch
+// cannot land after it, even when the same identity is unlocked again.
+let session = 0;
+
 export async function refreshIntros(): Promise<void> {
+  const start = session;
   const identityAtStart = get(activeIdentity)?.username ?? null;
   if (identityAtStart === null) {
     intros.set([]);
@@ -30,7 +35,7 @@ export async function refreshIntros(): Promise<void> {
     return;
   }
   const rows = await api.introList();
-  if (get(activeIdentity)?.username !== identityAtStart) return;
+  if (session !== start || get(activeIdentity)?.username !== identityAtStart) return;
   intros.set(rows);
   introsLoadedFor.set(identityAtStart);
 }
@@ -38,6 +43,7 @@ export async function refreshIntros(): Promise<void> {
 // Drop the in-memory list on lock so a stale count doesn't bleed across
 // the identity boundary.
 export function clearIntros(): void {
+  session += 1;
   intros.set([]);
   introsLoadedFor.set(null);
 }
