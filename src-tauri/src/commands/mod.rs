@@ -9,6 +9,7 @@
 pub mod backup;
 pub mod contacts;
 pub mod groups;
+pub mod handover;
 pub mod identity;
 pub mod identity_health;
 pub mod import_cli;

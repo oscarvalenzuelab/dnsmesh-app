@@ -74,6 +74,9 @@ pub fn run() {
             commands::identity::update_publish_config,
             commands::identity::is_identity_published,
             commands::identity::maybe_republish_identity,
+            commands::identity::handover_status,
+            commands::handover::take_over_here,
+            commands::handover::sign_out_everywhere,
             commands::identity_health::identity_health,
             // contacts
             commands::contacts::list_contacts,

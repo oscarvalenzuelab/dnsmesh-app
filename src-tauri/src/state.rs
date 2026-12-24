@@ -7,13 +7,14 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use dnsmesh_client::DmpClient;
 use dnsmesh_net::{
-    DnsRecordReader, DnsRecordWriter, DnsUpdateWriter, DnsUpdateWriterConfig, InMemoryDnsStore,
-    NetError, ResolverPool, TsigAlgorithm, TsigKey,
+    DnsRecordReader, DnsRecordWriter, DnsUpdateWriter, DnsUpdateWriterConfig, GatedWriter,
+    InMemoryDnsStore, NetError, ResolverPool, TsigAlgorithm, TsigKey,
 };
 use parking_lot::RwLock as ParkingLotRwLock;
 use serde::{Deserialize, Serialize};
@@ -170,6 +171,19 @@ pub struct IdentityConfig {
     /// `receive_via_claim`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_via: Option<Vec<String>>,
+
+    /// This computer is not the one in use for the account, so it must not
+    /// write anything to the node.
+    ///
+    /// One account can live on several computers, but the node keeps one
+    /// working login key per account and a new registration replaces it.
+    /// An imported copy carries the same login key as the computer it came
+    /// from, which may still be in use, so an import sets this. It is also
+    /// set when the node refuses this computer's login key (another
+    /// computer took over, or every computer was signed out). Cleared only
+    /// by "Use it here", which registers a fresh key on this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_in_use_here: bool,
 }
 
 /// TSIG-signed publish destination.
@@ -258,6 +272,10 @@ pub struct ActiveClient {
     /// provider. Snapshotted at unlock; settings changes drop the
     /// active client so the next unlock picks up the new list.
     pub claim_via: Vec<String>,
+    /// Whether this computer is the one in use for the account. Shared
+    /// with the writer's [`GatedWriter`]; see
+    /// [`IdentityConfig::not_in_use_here`].
+    pub in_use: Arc<AtomicBool>,
 }
 
 /// Process-wide state plumbed via `tauri::State`.
@@ -356,7 +374,12 @@ impl AppState {
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let path = self.identity_config_path(username);
         let yaml = serde_yaml::to_string(cfg).context("serialising identity config")?;
-        std::fs::write(&path, yaml).with_context(|| format!("writing {}", path.display()))?;
+        // Written beside it and renamed over it, so a failure part way (disk
+        // full) leaves the previous config whole: it holds the KDF salt and
+        // the registration endpoint.
+        let tmp = path.with_extension("yaml.tmp");
+        std::fs::write(&tmp, yaml).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))?;
         Ok(())
     }
 }
@@ -399,9 +422,14 @@ pub fn build_reader(resolvers: Option<&[String]>) -> Result<Arc<dyn DnsRecordRea
 /// across, say. That yields the stub writer rather than an error, so the
 /// identity still unlocks and the UI can report publishing as unconfigured
 /// instead of refusing to open the identity at all.
+///
+/// The real writer is wrapped in a [`GatedWriter`] sharing `in_use`, so
+/// nothing is written while this computer is not the one in use, and a
+/// refused login key turns the flag off.
 pub fn build_writer(
     publish: Option<&PublishConfig>,
     tsig_secret: Option<Vec<u8>>,
+    in_use: Arc<AtomicBool>,
 ) -> Result<(Arc<dyn DnsRecordWriter>, bool)> {
     match (publish, tsig_secret) {
         (Some(p), Some(secret)) => {
@@ -418,8 +446,12 @@ pub fn build_writer(
             let key = TsigKey::new(&p.tsig_key_name, algorithm, secret)
                 .context("building TSIG key from config")?;
             let cfg = DnsUpdateWriterConfig::new(p.zone.clone(), server, key);
-            let writer = DnsUpdateWriter::new(cfg).context("building DnsUpdateWriter")?;
-            Ok((Arc::new(writer), true))
+            // The writer shares the gate too, so a retry over TCP after a
+            // silent UDP is checked again before it sends.
+            let writer = DnsUpdateWriter::new(cfg)
+                .context("building DnsUpdateWriter")?
+                .with_gate(Arc::clone(&in_use));
+            Ok((Arc::new(GatedWriter::new(Arc::new(writer), in_use)), true))
         }
         (Some(p), None) => {
             tracing::warn!(
@@ -427,10 +459,19 @@ pub fn build_writer(
                 "publish is configured but no TSIG secret is stored; \
                  publishing stays disabled for this identity",
             );
-            Ok((Arc::new(InMemoryDnsStore::new()), false))
+            // Never writes: after "Sign out every computer" this is the
+            // writer, and a write that looks taken while reaching no node
+            // would read as sent. It stays shut whatever the flag says.
+            Ok((stand_in(Arc::new(AtomicBool::new(false))), false))
         }
-        (None, _) => Ok((Arc::new(InMemoryDnsStore::new()), false)),
+        (None, _) => Ok((stand_in(in_use), false)),
     }
+}
+
+/// The writer for an identity with no key: keeps records in memory only,
+/// and refuses every write while this computer is not the one in use.
+fn stand_in(in_use: Arc<AtomicBool>) -> Arc<dyn DnsRecordWriter> {
+    Arc::new(GatedWriter::new(Arc::new(InMemoryDnsStore::new()), in_use))
 }
 
 /// Decode a stored TSIG secret. Accepts `base64:` / `hex:` prefixes or raw
@@ -558,6 +599,7 @@ mod tests {
             kdf_salt_base64: None,
             verifier_spk_hex: Some("ab".repeat(32)),
             claim_via: Some(vec!["claims.example.com".into()]),
+            not_in_use_here: false,
         };
         state.save_identity_config("alice", &cfg).unwrap();
         let loaded = state.load_identity_config("alice").unwrap();
@@ -573,6 +615,86 @@ mod tests {
             Some(&["claims.example.com".to_string()][..]),
             "claim_via must round-trip through yaml",
         );
+    }
+
+    /// "Not in use here" must survive a save and a load, and an identity
+    /// that never set it must read exactly as configs written before the
+    /// flag existed (absent, so `false`).
+    #[test]
+    fn config_round_trips_not_in_use_flag() {
+        let dir = TempDir::new().unwrap();
+        let state = AppState::new(dir.path().to_path_buf());
+        let cfg = IdentityConfig {
+            not_in_use_here: true,
+            ..IdentityConfig::default()
+        };
+        state.save_identity_config("alice", &cfg).unwrap();
+        assert!(state.load_identity_config("alice").unwrap().not_in_use_here);
+
+        state
+            .save_identity_config("bob", &IdentityConfig::default())
+            .unwrap();
+        let raw = std::fs::read_to_string(state.identity_config_path("bob")).unwrap();
+        assert!(
+            !raw.contains("not_in_use_here"),
+            "the default must not be written: {raw}"
+        );
+        assert!(!state.load_identity_config("bob").unwrap().not_in_use_here);
+    }
+
+    /// A publish block with no key (after "Sign out every computer") gives
+    /// the stand-in writer. While not in use it must refuse, or a post
+    /// would look sent with nothing reaching the node.
+    #[tokio::test]
+    async fn stand_in_writer_refuses_when_not_in_use() {
+        let publish = PublishConfig {
+            zone: "dmp.example.com".into(),
+            server: "192.0.2.1:53".into(),
+            tsig_key_name: "k".into(),
+            tsig_algorithm: "hmac-sha256".into(),
+            tsig_secret_path: PathBuf::from("tsig.key"),
+            endpoint: None,
+        };
+        let (w, configured) =
+            build_writer(Some(&publish), None, Arc::new(AtomicBool::new(false))).unwrap();
+        assert!(!configured);
+        let e = w.publish_txt_record("x.dmp.example.com", "v", 60).await;
+        assert!(
+            matches!(e, Err(dnsmesh_net::NetError::NotInUseHere { .. })),
+            "got {e:?}"
+        );
+        // A publish block with no key never writes, even if the flag says
+        // in use (a sign-out whose save failed).
+        let (w, _) = build_writer(Some(&publish), None, Arc::new(AtomicBool::new(true))).unwrap();
+        let e = w.publish_txt_record("x.dmp.example.com", "v", 60).await;
+        assert!(
+            matches!(e, Err(dnsmesh_net::NetError::NotInUseHere { .. })),
+            "got {e:?}"
+        );
+    }
+
+    /// A save that fails part way must leave the previous config whole:
+    /// it holds the KDF salt and the registration endpoint.
+    #[test]
+    fn a_failed_save_keeps_the_previous_config() {
+        let root = TempDir::new().unwrap();
+        let state = AppState::new(root.path().to_path_buf());
+        let first = IdentityConfig {
+            kdf_salt_base64: Some("c2FsdA==".into()),
+            ..IdentityConfig::default()
+        };
+        state.save_identity_config("alice", &first).unwrap();
+        let path = state.identity_config_path("alice");
+        std::fs::create_dir(path.with_extension("yaml.tmp")).unwrap();
+
+        let second = IdentityConfig {
+            not_in_use_here: true,
+            ..IdentityConfig::default()
+        };
+        assert!(state.save_identity_config("alice", &second).is_err());
+        let got = state.load_identity_config("alice").unwrap();
+        assert_eq!(got.kdf_salt_base64.as_deref(), Some("c2FsdA=="));
+        assert!(!got.not_in_use_here);
     }
 
     #[test]

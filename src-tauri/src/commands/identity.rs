@@ -473,8 +473,10 @@ async fn unlock(args: InitOrUnlockArgs, state: &AppState) -> CommandResult<Ident
 
     let inner_reader = build_reader(cfg.resolvers.as_deref()).map_err(CommandError::from)?;
     let refreshable_reader = Arc::new(RefreshableReader::new(inner_reader));
+    let in_use = Arc::new(std::sync::atomic::AtomicBool::new(!cfg.not_in_use_here));
     let (writer, publish_configured) =
-        build_writer(cfg.publish.as_ref(), tsig_secret).map_err(CommandError::from)?;
+        build_writer(cfg.publish.as_ref(), tsig_secret, Arc::clone(&in_use))
+            .map_err(CommandError::from)?;
 
     let client_cfg = DmpClientConfig {
         username: name.clone(),
@@ -528,6 +530,7 @@ async fn unlock(args: InitOrUnlockArgs, state: &AppState) -> CommandResult<Ident
         publish_configured,
         refreshable_reader,
         claim_via: cfg.claim_via.clone().unwrap_or_default(),
+        in_use,
     };
 
     if !index.identities.iter().any(|e| e.username == username) {
@@ -541,7 +544,7 @@ async fn unlock(args: InitOrUnlockArgs, state: &AppState) -> CommandResult<Ident
     state.save_index(&index).map_err(CommandError::from)?;
 
     let info = IdentityInfo::from_active(&active);
-    *state.active.write().await = Some(active);
+    install_active(state, active).await;
     Ok(info)
 }
 
@@ -658,6 +661,9 @@ pub async fn list_identities(state: State<'_, AppState>) -> CommandResult<Vec<Id
 /// row flagged active.
 #[tauri::command]
 pub async fn lock_identity(state: State<'_, AppState>) -> CommandResult<()> {
+    // A refusal the writer saw since unlock may not be on disk yet (the
+    // status check runs once a minute). Record it before the client goes.
+    record_closed_gate(&state).await;
     *state.active.write().await = None;
     let mut index = state.load_index().map_err(CommandError::from)?;
     if index.active.is_some() {
@@ -783,7 +789,7 @@ const TSIG_SECRET_FILE: &str = "tsig.key";
 /// Decide the on-disk `tsig_secret_path`, materialising the secret file
 /// if the caller passed raw bytes via `tsig_secret_base64`. Refuses if
 /// both fields are empty.
-fn materialise_publish_block(
+pub(crate) fn materialise_publish_block(
     state: &AppState,
     username: &str,
     storage_key: &[u8],
@@ -850,6 +856,16 @@ pub async fn update_publish_config(
     // Configuring publish requires the identity to be unlocked: the TSIG
     // secret is stored under its at-rest key on platforms without a
     // credential store, and there is no way to derive that while locked.
+    // A secret supplied here was just minted (Settings' Register): the
+    // node replaced every other computer's key with it, so prekeys from
+    // before must never be published again. It does not publish a fresh
+    // pool, so it does not mark this computer in use; "Use it here" does.
+    let fresh_key = args.publish.as_ref().is_some_and(|p| {
+        p.tsig_secret_base64
+            .as_deref()
+            .is_some_and(|b| !b.trim().is_empty())
+    });
+    let mut active_client = None;
     let publish = match args.publish {
         Some(p) => {
             let storage_key = {
@@ -865,6 +881,7 @@ pub async fn update_publish_config(
                         ),
                     ));
                 }
+                active_client = Some(Arc::clone(&active.client));
                 active.client.storage_key()
             };
             Some(materialise_publish_block(
@@ -903,6 +920,11 @@ pub async fn update_publish_config(
         }
         None => prior.claim_via.clone(),
     };
+    let gate_closed_in_memory = state.active.read().await.as_ref().is_some_and(|a| {
+        a.username == username
+            && a.publish_configured
+            && !a.in_use.load(std::sync::atomic::Ordering::SeqCst)
+    });
     let cfg = IdentityConfig {
         resolvers: args.resolvers,
         publish,
@@ -913,7 +935,16 @@ pub async fn update_publish_config(
         // saved.
         verifier_spk_hex: prior.verifier_spk_hex,
         claim_via,
+        // Carried over for the same reason: saving settings must not make
+        // a computer that is not in use start writing. Only "Use it here"
+        // clears it. A refusal seen in memory but not yet on disk counts.
+        not_in_use_here: prior.not_in_use_here || gate_closed_in_memory,
     };
+    if fresh_key && let Some(client) = active_client.as_ref() {
+        // Prekeys from before may also be on the computer that was in use;
+        // they keep opening old messages and are never published again.
+        client.start_new_activation()?;
+    }
     state
         .save_identity_config(&username, &cfg)
         .map_err(CommandError::from)?;
@@ -989,6 +1020,62 @@ pub enum MaybeRepublishResult {
     /// The SDK call returned an error. Stored as a string so the
     /// frontend can log it without re-serializing the SDK's error enum.
     Failed { reason: String },
+    /// This computer is not the one in use for the account: either it was
+    /// already marked so, or the node just refused its login key. Nothing
+    /// was written. The UI offers "Use it here".
+    NotInUse,
+}
+
+/// Map a republish result. A refused login key, or a write the gate
+/// refused, means another computer is in use; any other failure says
+/// nothing about that and stays a plain failure.
+fn republish_outcome(result: Result<(), dnsmesh_client::ClientError>) -> MaybeRepublishResult {
+    use dnsmesh_client::ClientError;
+    use dnsmesh_net::NetError;
+    match result {
+        Ok(()) => MaybeRepublishResult::Republished,
+        Err(ClientError::Net(
+            NetError::UpdateUnauthorized { .. } | NetError::NotInUseHere { .. },
+        )) => MaybeRepublishResult::NotInUse,
+        Err(e) => MaybeRepublishResult::Failed {
+            reason: e.to_string(),
+        },
+    }
+}
+
+/// Record on disk that this computer is not the one in use, so the next
+/// unlock starts gated too. A failure to write is logged: the in-memory
+/// flag already stops every write for this session.
+/// Make `active` the active client. The one it replaces may have seen a
+/// refusal that is not on disk yet; that is written down first.
+async fn install_active(state: &AppState, active: ActiveClient) {
+    record_closed_gate(state).await;
+    *state.active.write().await = Some(active);
+}
+
+/// If the active client's gate is closed, write that down before the client
+/// is dropped or replaced, so the next unlock starts gated too.
+pub(crate) async fn record_closed_gate(state: &AppState) {
+    let closed = state.active.read().await.as_ref().and_then(|a| {
+        (a.publish_configured && !a.in_use.load(std::sync::atomic::Ordering::SeqCst))
+            .then(|| a.username.clone())
+    });
+    if let Some(username) = closed {
+        persist_not_in_use(state, &username);
+    }
+}
+
+pub(crate) fn persist_not_in_use(state: &AppState, username: &str) {
+    let result = state.load_identity_config(username).and_then(|mut cfg| {
+        if cfg.not_in_use_here {
+            return Ok(());
+        }
+        cfg.not_in_use_here = true;
+        state.save_identity_config(username, &cfg)
+    });
+    if let Err(e) = result {
+        tracing::warn!(username, error = %e, "could not record that this computer is not in use");
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1019,7 +1106,7 @@ pub async fn maybe_republish_identity(
     // the (potentially slow) network publish so concurrent
     // `lock_identity` / `switch_identity` / `update_publish_config`
     // don't block waiting for a sluggish TSIG server.
-    let client = {
+    let (client, username, in_use) = {
         let guard = state.active.read().await;
         let Some(active) = guard.as_ref() else {
             return Ok(MaybeRepublishResult::Skipped {
@@ -1031,16 +1118,57 @@ pub async fn maybe_republish_identity(
                 reason: RepublishSkipReason::NoPublishConfig,
             });
         }
-        Arc::clone(&active.client)
+        (
+            Arc::clone(&active.client),
+            active.username.clone(),
+            Arc::clone(&active.in_use),
+        )
     };
+    if !in_use.load(std::sync::atomic::Ordering::SeqCst) {
+        persist_not_in_use(&state, &username);
+        return Ok(MaybeRepublishResult::NotInUse);
+    }
     // Same `advertise_v2 = true` rationale as `publish_identity` —
     // every heartbeat re-publish keeps DMPv2 capability on the wire.
-    match client.publish_identity(true).await {
-        Ok(()) => Ok(MaybeRepublishResult::Republished),
-        Err(e) => Ok(MaybeRepublishResult::Failed {
-            reason: e.to_string(),
-        }),
+    let outcome = republish_outcome(client.publish_identity(true).await);
+    if matches!(outcome, MaybeRepublishResult::NotInUse) {
+        persist_not_in_use(&state, &username);
     }
+    Ok(outcome)
+}
+
+/// Whether the unlocked identity is in use on this computer.
+#[derive(Debug, Clone, Serialize)]
+pub struct HandoverStatus {
+    pub in_use_here: bool,
+}
+
+/// Report whether this computer is the one in use for the unlocked
+/// identity. `in_use_here: true` when nothing is unlocked or the account
+/// has no publish block, since there is nothing to hand over then.
+#[tauri::command]
+pub async fn handover_status(state: State<'_, AppState>) -> CommandResult<HandoverStatus> {
+    let guard = state.active.read().await;
+    let in_use_here = match guard.as_ref() {
+        Some(active) if active.publish_configured => {
+            let here = active.in_use.load(std::sync::atomic::Ordering::SeqCst);
+            if !here {
+                persist_not_in_use(&state, &active.username);
+            }
+            here
+        }
+        // No working key here, but the account has a publish block and is
+        // marked not in use: signed out, or the key never came across.
+        // "Use it here" is still the way back.
+        Some(active) => {
+            let cfg = state
+                .load_identity_config(&active.username)
+                .map_err(CommandError::from)?;
+            !(cfg.not_in_use_here && cfg.publish.is_some())
+        }
+        None => true,
+    };
+    Ok(HandoverStatus { in_use_here })
 }
 
 /// Switch the active identity. The supplied passphrase unlocks the
@@ -1084,6 +1212,45 @@ pub(crate) fn make_test_state() -> (AppState, tempfile::TempDir) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refused login key means another computer is in use (or every
+    /// computer was signed out). The heartbeat must say so, not report a
+    /// raw transport error the user cannot act on. Every other failure
+    /// stays a plain failure: it says nothing about who is in use.
+    #[test]
+    fn republish_on_unauthorized_reports_not_in_use() {
+        use dnsmesh_client::ClientError;
+        use dnsmesh_net::NetError;
+        let refused = ClientError::Net(NetError::UpdateUnauthorized {
+            name: "id-x.mesh.local".into(),
+            server: "192.0.2.1:53".into(),
+            detail: "unusable reply over UDP".into(),
+        });
+        assert!(matches!(
+            republish_outcome(Err(refused)),
+            MaybeRepublishResult::NotInUse
+        ));
+        let gated = ClientError::Net(NetError::NotInUseHere {
+            name: "id-x.mesh.local".into(),
+        });
+        assert!(matches!(
+            republish_outcome(Err(gated)),
+            MaybeRepublishResult::NotInUse
+        ));
+        let servfail = ClientError::Net(NetError::UpdateRejected {
+            name: "id-x.mesh.local".into(),
+            server: "192.0.2.1:53".into(),
+            rcode: "SERVFAIL".into(),
+        });
+        assert!(matches!(
+            republish_outcome(Err(servfail)),
+            MaybeRepublishResult::Failed { .. }
+        ));
+        assert!(matches!(
+            republish_outcome(Ok(())),
+            MaybeRepublishResult::Republished
+        ));
+    }
 
     fn publish_for(zone: &str, endpoint: Option<&str>) -> PublishConfig {
         PublishConfig {

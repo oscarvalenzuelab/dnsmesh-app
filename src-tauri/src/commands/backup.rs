@@ -513,13 +513,20 @@ fn do_import(args: ImportArgs, state: &AppState) -> CommandResult<ImportResult> 
         let raw = std::fs::read_to_string(&cfg_path).map_err(CommandError::from)?;
         let mut cfg: IdentityConfig = serde_yaml::from_str(&raw).map_err(CommandError::from)?;
         if let Some(publish) = cfg.publish.as_mut() {
-            if !publish_secret_imported {
+            // A signed-out identity has no key to carry; it restores not in
+            // use, and "Use it here" registers one.
+            if !publish_secret_imported && !cfg.not_in_use_here {
                 return Err(CommandError::new(
                     "validation",
                     "imported config.yaml has a publish block but the archive did not include tsig.key",
                 ));
             }
             publish.tsig_secret_path = state.identity_dir(&final_username).join(TSIG_FILE);
+            // The archive carries the login key of the computer it was
+            // made on, which may still be the one in use. This copy writes
+            // nothing until the user presses "Use it here", which
+            // registers a key of its own.
+            cfg.not_in_use_here = true;
         }
         let yaml = serde_yaml::to_string(&cfg).map_err(|e| {
             CommandError::new("internal", format!("serialising rewritten config: {e}"))
@@ -649,6 +656,7 @@ mod tests {
                 kdf_salt_base64: None,
                 verifier_spk_hex: None,
                 claim_via: None,
+                not_in_use_here: false,
             }
         } else {
             IdentityConfig::default()
@@ -773,6 +781,98 @@ mod tests {
         assert_eq!(idx.identities[0].username, "alice2");
         // Renamed on this device only: the network still knows it as alice.
         assert_eq!(idx.identities[0].network_name(), "alice");
+    }
+
+    /// After "Sign out every computer" no key is left to back up. The
+    /// backup must still restore, not-in-use, with its endpoint kept so
+    /// "Use it here" works on the restored copy.
+    #[test]
+    fn a_signed_out_identity_backs_up_and_restores() {
+        let (src_state, _src_root) = fresh_state();
+        seed_identity(&src_state, "alice", "mesh.local", true, false);
+        let dir = src_state.identity_dir("alice");
+        std::fs::remove_file(dir.join(TSIG_FILE)).unwrap();
+        let mut cfg = src_state.load_identity_config("alice").unwrap();
+        cfg.not_in_use_here = true;
+        src_state.save_identity_config("alice", &cfg).unwrap();
+
+        let out_dir = TempDir::new().unwrap();
+        let exported = do_export(
+            ExportArgs {
+                username: "alice".into(),
+                output_path: out_dir.path().join("alice"),
+                passphrase: ARCHIVE_PASS.to_string(),
+            },
+            &src_state,
+            "alice",
+            &TEST_STORAGE_KEY,
+        )
+        .unwrap();
+        let (dst_state, _dst_root) = fresh_state();
+        do_import(
+            ImportArgs {
+                archive_path: exported.archive_path,
+                override_username: None,
+                passphrase: ARCHIVE_PASS.to_string(),
+            },
+            &dst_state,
+        )
+        .expect("a signed-out backup must restore");
+        let got = dst_state.load_identity_config("alice").unwrap();
+        assert!(got.not_in_use_here);
+        assert!(
+            got.publish.is_some(),
+            "the endpoint for Use it here was dropped"
+        );
+    }
+
+    /// A backup carries the login key, and the computer it came from may
+    /// still be the one in use. The imported copy must start "not in use
+    /// here", so it writes nothing until the user presses "Use it here".
+    #[test]
+    fn import_marks_identity_not_in_use() {
+        for (with_publish, expected) in [(true, true), (false, false)] {
+            let (src_state, _src_root) = fresh_state();
+            seed_identity(&src_state, "alice", "mesh.local", with_publish, false);
+            let out_dir = TempDir::new().unwrap();
+            let exported = do_export(
+                ExportArgs {
+                    username: "alice".into(),
+                    output_path: out_dir.path().join("alice"),
+                    passphrase: ARCHIVE_PASS.to_string(),
+                },
+                &src_state,
+                "alice",
+                &TEST_STORAGE_KEY,
+            )
+            .unwrap();
+            assert!(
+                !src_state
+                    .load_identity_config("alice")
+                    .unwrap()
+                    .not_in_use_here,
+                "the source must not be touched by its own export",
+            );
+            let (dst_state, _dst_root) = fresh_state();
+            do_import(
+                ImportArgs {
+                    archive_path: exported.archive_path,
+                    override_username: None,
+                    passphrase: ARCHIVE_PASS.to_string(),
+                },
+                &dst_state,
+            )
+            .unwrap();
+            assert_eq!(
+                dst_state
+                    .load_identity_config("alice")
+                    .unwrap()
+                    .not_in_use_here,
+                expected,
+                "with_publish={with_publish}: an import with a login key starts \
+                 not in use; one without has nothing to gate",
+            );
+        }
     }
 
     /// The archive is the one file that carries everything needed to be

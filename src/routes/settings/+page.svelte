@@ -13,6 +13,7 @@
     refreshActiveIdentity,
   } from "$lib/stores/identity";
   import { clearInbox } from "$lib/stores/inbox";
+  import SignOutEverywhere from "$lib/components/SignOutEverywhere.svelte";
   import { isRegisteredToPublish, mintedKeyConcern } from "$lib/registrationStatus";
   import {
     DEFAULT_SENT_TTL_HOURS,
@@ -364,7 +365,8 @@
       await refreshActiveIdentity();
       registerSuccess =
         `Registered with ${result.endpoint} and saved. ` +
-        `TSIG key ${result.key_name} is on disk. Unlock again to start publishing.`;
+        `TSIG key ${result.key_name} is on disk. Unlock again. If this account was imported ` +
+        `or signed out here, press Use it here after unlocking to start publishing.`;
     } catch (err) {
       registerError = isCommandError(err) ? err.message : String(err);
     } finally {
@@ -856,6 +858,8 @@
         </button>
       </div>
     </form>
+
+    <SignOutEverywhere />
 
     <h2>Change passphrase</h2>
     <p class="warn">Not yet implemented.</p>

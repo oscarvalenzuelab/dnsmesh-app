@@ -240,11 +240,22 @@ fn load_inner(
 }
 
 /// Forget the secret for `username`, plaintext and sealed copies included.
-/// Best-effort: a missing entry is success.
+/// A missing entry is success; a copy that is there and cannot be removed
+/// is an error, so nobody is told the key is gone while it is on disk.
 pub fn delete(identity_dir: &Path, username: &str) -> CommandResult<()> {
     delete_inner(username)?;
-    let _ = std::fs::remove_file(sealed_path(identity_dir));
-    let _ = std::fs::remove_file(plaintext_path(identity_dir));
+    for path in [sealed_path(identity_dir), plaintext_path(identity_dir)] {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(CommandError::new(
+                    "io",
+                    format!("removing {}: {e}", path.display()),
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -303,6 +314,19 @@ mod tests {
     use tempfile::TempDir;
 
     const KEY: [u8; 32] = [0x2a; 32];
+
+    /// A copy that cannot be removed (here: a directory in its place) must
+    /// fail the delete. "Signed out" with the key still on disk is a lie.
+    #[test]
+    fn a_copy_that_cannot_be_removed_fails_the_delete() {
+        let dir = TempDir::new().unwrap();
+        let stuck = plaintext_path(dir.path());
+        std::fs::create_dir_all(stuck.join("x")).unwrap();
+        assert!(delete(dir.path(), "alice").is_err());
+        // Nothing there at all is still success.
+        let empty = TempDir::new().unwrap();
+        assert!(delete(empty.path(), "alice").is_ok());
+    }
 
     /// Reading must not re-key or delete anything: it runs before the
     /// database has proved the passphrase, so adopting there could seal the
