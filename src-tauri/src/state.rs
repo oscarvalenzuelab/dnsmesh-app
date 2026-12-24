@@ -374,7 +374,12 @@ impl AppState {
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let path = self.identity_config_path(username);
         let yaml = serde_yaml::to_string(cfg).context("serialising identity config")?;
-        std::fs::write(&path, yaml).with_context(|| format!("writing {}", path.display()))?;
+        // Written beside it and renamed over it, so a failure part way (disk
+        // full) leaves the previous config whole: it holds the KDF salt and
+        // the registration endpoint.
+        let tmp = path.with_extension("yaml.tmp");
+        std::fs::write(&tmp, yaml).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))?;
         Ok(())
     }
 }
@@ -441,7 +446,11 @@ pub fn build_writer(
             let key = TsigKey::new(&p.tsig_key_name, algorithm, secret)
                 .context("building TSIG key from config")?;
             let cfg = DnsUpdateWriterConfig::new(p.zone.clone(), server, key);
-            let writer = DnsUpdateWriter::new(cfg).context("building DnsUpdateWriter")?;
+            // The writer shares the gate too, so a retry over TCP after a
+            // silent UDP is checked again before it sends.
+            let writer = DnsUpdateWriter::new(cfg)
+                .context("building DnsUpdateWriter")?
+                .with_gate(Arc::clone(&in_use));
             Ok((Arc::new(GatedWriter::new(Arc::new(writer), in_use)), true))
         }
         (Some(p), None) => {
@@ -662,6 +671,30 @@ mod tests {
             matches!(e, Err(dnsmesh_net::NetError::NotInUseHere { .. })),
             "got {e:?}"
         );
+    }
+
+    /// A save that fails part way must leave the previous config whole:
+    /// it holds the KDF salt and the registration endpoint.
+    #[test]
+    fn a_failed_save_keeps_the_previous_config() {
+        let root = TempDir::new().unwrap();
+        let state = AppState::new(root.path().to_path_buf());
+        let first = IdentityConfig {
+            kdf_salt_base64: Some("c2FsdA==".into()),
+            ..IdentityConfig::default()
+        };
+        state.save_identity_config("alice", &first).unwrap();
+        let path = state.identity_config_path("alice");
+        std::fs::create_dir(path.with_extension("yaml.tmp")).unwrap();
+
+        let second = IdentityConfig {
+            not_in_use_here: true,
+            ..IdentityConfig::default()
+        };
+        assert!(state.save_identity_config("alice", &second).is_err());
+        let got = state.load_identity_config("alice").unwrap();
+        assert_eq!(got.kdf_salt_base64.as_deref(), Some("c2FsdA=="));
+        assert!(!got.not_in_use_here);
     }
 
     #[test]

@@ -598,10 +598,19 @@ mod tests {
     async fn status_after_sign_out_is_not_in_use() {
         use crate::commands::identity::handover_status;
         let store = Arc::new(InMemoryDnsStore::new());
-        let (app, _in_use, _old) =
+        let (app, in_use, _old) =
             copied_computer(writer(&store), Some("https://node.example")).await;
         let state = app.state::<AppState>();
+        // Start as the computer in use, so the sign-out has to change both.
+        in_use.store(true, Ordering::SeqCst);
+        let mut cfg = state.load_identity_config(USER).unwrap();
+        cfg.not_in_use_here = false;
+        state.save_identity_config(USER, &cfg).unwrap();
+        assert!(handover_status(app.state()).await.unwrap().in_use_here);
+
         finish_sign_out(&state, USER).await.unwrap();
+        assert!(!in_use.load(Ordering::SeqCst));
+        assert!(state.load_identity_config(USER).unwrap().not_in_use_here);
         // The next unlock finds no key, so publishing is not configured.
         state
             .active
@@ -634,17 +643,31 @@ mod tests {
         let (app, in_use, _old) =
             copied_computer(writer(&store), Some("https://node.example")).await;
         let state = app.state::<AppState>();
+        // The config still reads; only the save fails (its temporary file
+        // cannot be created), after both publishes went through.
         let cfg = state.identity_config_path(USER);
-        std::fs::remove_file(&cfg).unwrap();
-        std::fs::create_dir(&cfg).unwrap();
+        std::fs::create_dir(cfg.with_extension("yaml.tmp")).unwrap();
 
-        finish_take_over(&state, USER)
+        let err = finish_take_over(&state, USER)
             .await
             .expect_err("the config cannot be written");
+        assert!(
+            err.message.contains("yaml"),
+            "failed somewhere else: {err:?}"
+        );
+        assert!(
+            store
+                .query_txt_record(&dnsmesh_core::identity::identity_domain(USER, DOMAIN))
+                .await
+                .unwrap()
+                .is_some(),
+            "the identity was not published, so the save was never reached"
+        );
         assert!(
             !in_use.load(Ordering::SeqCst),
             "a take-over that reported failure left this computer writing"
         );
+        assert!(state.load_identity_config(USER).unwrap().not_in_use_here);
     }
 
     /// Sign-out started on one identity and the user switched to another
