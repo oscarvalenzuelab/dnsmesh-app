@@ -11,6 +11,8 @@ import { activeIdentity } from "$lib/stores/identity";
 
 export const intros = writable<IntroView[]>([]);
 export const introCount = derived(intros, ($i) => $i.length);
+/// Whose requests `intros` holds once read, or null before the first read.
+export const introsLoadedFor = writable<string | null>(null);
 
 // Refresh the in-memory list from the backend. Identity-change-mid-flight
 // guard mirrors the inbox/sent stores so a stale identity's intros never
@@ -24,15 +26,18 @@ export async function refreshIntros(): Promise<void> {
   const identityAtStart = get(activeIdentity)?.username ?? null;
   if (identityAtStart === null) {
     intros.set([]);
+    introsLoadedFor.set(null);
     return;
   }
   const rows = await api.introList();
   if (get(activeIdentity)?.username !== identityAtStart) return;
   intros.set(rows);
+  introsLoadedFor.set(identityAtStart);
 }
 
 // Drop the in-memory list on lock so a stale count doesn't bleed across
 // the identity boundary.
 export function clearIntros(): void {
   intros.set([]);
+  introsLoadedFor.set(null);
 }

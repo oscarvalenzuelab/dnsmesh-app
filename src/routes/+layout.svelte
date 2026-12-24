@@ -488,7 +488,7 @@
           {/if}
         </div>
       {/if}
-      {#if $requestCount > 0 && page.url.pathname !== "/intro"}
+      {#if $requestCount > 0}
         <button
           type="button"
           class="requests-pill"

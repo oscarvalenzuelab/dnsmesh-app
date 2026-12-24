@@ -1,10 +1,11 @@
 // Tells the user when a new request arrives: a first message from someone
-// new, or an invite to a group. Each request is told once, only while the
+// new, or an invite to a group. A request is told about once, in one
+// notification with any others that came in the same check, only while the
 // app is not in front, and never with the message itself.
 
-import { derived, get } from "svelte/store";
-import { intros } from "$lib/stores/intros";
-import { groupInvites } from "$lib/stores/groups";
+import { derived } from "svelte/store";
+import { intros, introsLoadedFor } from "$lib/stores/intros";
+import { groupInvites, groupsLoadedFor } from "$lib/stores/groups";
 import { activeIdentity } from "$lib/stores/identity";
 
 export interface RequestNotice {
@@ -18,49 +19,50 @@ export interface WatchOptions {
   notify: (notice: RequestNotice) => void;
 }
 
-const requestKeys = derived([intros, groupInvites], ([$intros, $invites]) => [
-  ...$intros.map((i) => `intro:${i.intro_id}`),
-  ...$invites.map((g) => `group:${g.group_id_hex}`),
-]);
+// The requests of the unlocked identity, and whether both lists have been
+// read for it. Before that, an empty list says nothing.
+const requestState = derived(
+  [intros, groupInvites, introsLoadedFor, groupsLoadedFor, activeIdentity],
+  ([$intros, $invites, $introsFor, $groupsFor, $identity]) => {
+    const owner = $identity?.username ?? null;
+    return {
+      owner,
+      ready: owner !== null && $introsFor === owner && $groupsFor === owner,
+      keys: [
+        ...$intros.map((i) => `intro:${i.intro_id}`),
+        ...$invites.map((g) => `group:${g.group_id_hex}`),
+      ],
+    };
+  },
+);
 
 export function noticeFor(count: number): RequestNotice {
   return {
-    title: count === 1 ? "New message request" : `${count} new message requests`,
-    body: "Someone new wants to talk to you. Open DNSMesh to answer.",
+    title: count === 1 ? "New request" : `${count} new requests`,
+    body: "Open DNSMesh to see who it is from.",
   };
 }
 
 /// Watch the requests of whichever identity is unlocked. What is waiting
-/// when the app first looks is not news: it was already there. Returns a
-/// function that stops watching.
+/// once both lists are first read for an identity is not news: it was
+/// already there. Returns a function that stops watching.
 export function watchRequests(opts: WatchOptions): () => void {
-  // Null until the first look for this identity.
+  let owner: string | null = null;
+  // Null until both lists are read for `owner`.
   let known: Set<string> | null = null;
-  let owner = get(activeIdentity)?.username ?? null;
-  let first = true;
-  const stopIdentity = activeIdentity.subscribe((a) => {
-    const username = a?.username ?? null;
-    if (username !== owner) {
-      owner = username;
+  return requestState.subscribe((state) => {
+    if (state.owner !== owner) {
+      owner = state.owner;
       known = null;
     }
-  });
-  const stopKeys = requestKeys.subscribe((keys) => {
-    // The value at subscribe time is whatever was there already.
-    if (first) {
-      first = false;
-      return;
-    }
+    if (!state.ready) return;
     if (known === null) {
-      known = new Set(keys);
+      known = new Set(state.keys);
       return;
     }
-    const fresh = keys.filter((k) => !known!.has(k));
-    for (const k of fresh) known.add(k);
+    const seen = known;
+    const fresh = state.keys.filter((k) => !seen.has(k));
+    for (const k of fresh) seen.add(k);
     if (fresh.length > 0 && !opts.inFront()) opts.notify(noticeFor(fresh.length));
   });
-  return () => {
-    stopKeys();
-    stopIdentity();
-  };
 }
