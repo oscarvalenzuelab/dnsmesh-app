@@ -379,6 +379,8 @@
 
   async function send(allowLongTermKey = false) {
     sendError = "";
+    // "Send anyway" is consent for one address only.
+    const approved = longTermPromptAddress;
     longTermPromptAddress = null;
     const groupId = activeConversation?.groupId ?? null;
     if (!activeConversation || (!activeConversation.username && !groupId)) {
@@ -395,6 +397,10 @@
       : draft;
     if (!body.trim()) {
       sendError = "Message body must not be empty.";
+      return;
+    }
+    if (allowLongTermKey && approved !== recipient) {
+      sendError = "Not sent. Press Send again.";
       return;
     }
     // Snapshot the identity *before* the await — if the user locks or

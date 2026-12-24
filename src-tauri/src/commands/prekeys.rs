@@ -182,6 +182,22 @@ mod tests {
             .collect()
     }
 
+    async fn advertised_ids(store: &InMemoryDnsStore, client: &DmpClient) -> Vec<u32> {
+        let name = prekey_rrset_name(USER, ZONE);
+        let txts = store
+            .query_txt_record(&name)
+            .await
+            .unwrap()
+            .unwrap_or_default();
+        let mut ids: Vec<u32> = txts
+            .iter()
+            .filter_map(|t| Prekey::parse_and_verify(t, &key(client)))
+            .map(|p| p.prekey_id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
     async fn run(client: &DmpClient, reader: &dyn DnsRecordReader, at: u64) -> AutoRefreshResult {
         refresh_if_due(client, reader, USER, ZONE, &key(client), at).await
     }
@@ -239,6 +255,7 @@ mod tests {
         let store = Arc::new(InMemoryDnsStore::new());
         let client = alice(&store, true).await;
         run(&client, store.as_ref(), now()).await;
+        let first = advertised_ids(&store, &client).await;
         let six_days_on = now() + 6 * DAY;
 
         let outcome = run(&client, store.as_ref(), six_days_on).await;
@@ -246,6 +263,12 @@ mod tests {
         assert!(
             matches!(outcome, AutoRefreshResult::Refreshed { .. }),
             "{outcome:?}"
+        );
+        // New prekeys are in DNS, not just a result saying so.
+        let now_held = advertised_ids(&store, &client).await;
+        assert!(
+            now_held.iter().any(|id| !first.contains(id)),
+            "{now_held:?}"
         );
     }
 
