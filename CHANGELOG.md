@@ -15,6 +15,25 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.23] - 2026-12-23
+
+### Added
+
+- One account on two computers, used on one at a time. A copied (imported)
+  account starts "not in use here" and writes nothing to the node. Press
+  **Use it here** to move the account to this computer: new messages then
+  reach it, and the other computer stops. Switching back is the same button.
+  Messages already delivered stay where they arrived.
+- **Sign out every computer** in Settings. No computer can write for the
+  account until "Use it here" is pressed on one.
+
+### Fixed
+
+- The computer that is left out shows the "in use on another computer"
+  banner instead of a raw DNS error.
+- Prekeys copied in by an import still open old messages, but are never
+  published again.
+
 ## [0.1.0-alpha.22] - 2026-12-22
 
 ### Fixed
