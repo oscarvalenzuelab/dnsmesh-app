@@ -36,7 +36,7 @@ export function accountBanner({ inUseHere, keyExpiresAt, now }: BannerInput): Ac
       text:
         `The node stopped accepting it ${describeDuration(now - keyExpiresAt)} ago, so nothing ` +
         `you publish reaches people. Enter your passphrase and press ${RENEW} to get a new one. ` +
-        `This also makes this computer the one in use.`,
+        `This also makes this computer the one in use, and any other computer stops publishing.`,
       button: RENEW,
     };
   }
@@ -56,7 +56,7 @@ export function accountBanner({ inUseHere, keyExpiresAt, now }: BannerInput): Ac
       title: `Your publishing key runs out in ${describeDuration(keyExpiresAt - now)}`,
       text:
         "After that, nothing you publish reaches people until you get a new one. Enter your " +
-        `passphrase and press ${RENEW} now.`,
+        `passphrase and press ${RENEW} now. Only this computer keeps publishing after that.`,
       button: RENEW,
     };
   }

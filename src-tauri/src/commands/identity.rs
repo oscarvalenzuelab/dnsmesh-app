@@ -785,7 +785,13 @@ fn carry_endpoint(publish: &mut PublishConfig, prior: Option<&PublishConfig>) {
 }
 
 /// What a save keeps from the saved publish block: the node's address, and
-/// the key's expiry when the key is the same one.
+/// the key's expiry.
+///
+/// Only a freshly minted secret brings its own expiry, the one the node
+/// gave it. Any other save is the key already saved or one typed in by
+/// hand: it gets the saved expiry when it is the same key (same zone and
+/// key name), and none otherwise. An expiry sent with it is ignored, so
+/// one key's date can never land on another key.
 fn carry_over(
     mut publish: PublishConfig,
     prior: Option<&PublishConfig>,
@@ -793,22 +799,14 @@ fn carry_over(
 ) -> PublishConfig {
     carry_endpoint(&mut publish, prior);
     if !fresh_key {
-        carry_key_expiry(&mut publish, prior);
+        publish.tsig_expires_at = prior
+            .filter(|p| {
+                p.zone.eq_ignore_ascii_case(&publish.zone)
+                    && p.tsig_key_name == publish.tsig_key_name
+            })
+            .and_then(|p| p.tsig_expires_at);
     }
     publish
-}
-
-/// Keep the saved expiry of the same key when a save names none. Only for
-/// a save without a fresh secret: a new key never inherits the old key's
-/// expiry, since the node gave it its own.
-fn carry_key_expiry(publish: &mut PublishConfig, prior: Option<&PublishConfig>) {
-    if publish.tsig_expires_at.is_none()
-        && let Some(prior) = prior.filter(|p| {
-            p.zone.eq_ignore_ascii_case(&publish.zone) && p.tsig_key_name == publish.tsig_key_name
-        })
-    {
-        publish.tsig_expires_at = prior.tsig_expires_at;
-    }
 }
 
 fn default_tsig_algo() -> String {
@@ -1347,7 +1345,8 @@ mod tests {
     }
 
     /// A save of the same key keeps its expiry, a save naming a different
-    /// key or zone does not, and a freshly minted key never inherits one.
+    /// key or zone does not, a freshly minted key never inherits one, and
+    /// only a freshly minted key brings its own.
     #[test]
     fn a_save_keeps_the_expiry_of_the_same_key_only() {
         let mut prior = publish_for("Mesh.Example", None);
@@ -1370,11 +1369,26 @@ mod tests {
             None,
             "a new key does not inherit the old expiry"
         );
-        // A save that names an expiry keeps its own.
+        // Without a fresh secret an expiry sent with the save is ignored:
+        // the same key keeps its saved one, another key gets none.
         let mut named = publish_for("mesh.example", None);
         named.tsig_expires_at = Some(1_800_000_000);
         assert_eq!(
             carry_over(named, Some(&prior), false).tsig_expires_at,
+            Some(1_900_000_000)
+        );
+        let mut named_other = publish_for("mesh.example", None);
+        named_other.tsig_key_name = "k2".into();
+        named_other.tsig_expires_at = Some(1_900_000_000);
+        assert_eq!(
+            carry_over(named_other, Some(&prior), false).tsig_expires_at,
+            None
+        );
+        // A fresh secret keeps the expiry the node gave it.
+        let mut fresh = publish_for("mesh.example", None);
+        fresh.tsig_expires_at = Some(1_800_000_000);
+        assert_eq!(
+            carry_over(fresh, Some(&prior), true).tsig_expires_at,
             Some(1_800_000_000)
         );
     }

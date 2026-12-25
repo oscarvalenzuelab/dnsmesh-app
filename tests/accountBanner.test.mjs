@@ -33,6 +33,7 @@ test("a key that runs out within two weeks warns, and the sentence names the but
   assert.equal(b.tone, "warn");
   assert.equal(b.button, "Renew key");
   assert.match(b.title, /runs out in 3 days/);
+  assert.match(b.text, /Only this computer keeps publishing/);
   assert.ok(b.text.includes(`press ${b.button}`), b.text);
   assert.equal(KEY_WARNING_SECONDS, 14 * DAY);
 });
@@ -45,8 +46,9 @@ test("an expired key is an alarm whether or not the gate has closed yet", () => 
     assert.match(b.title, /has run out/);
     assert.match(b.text, /2 days ago/);
     assert.ok(b.text.includes(`press ${b.button}`), b.text);
-    // Renewing makes this computer the one in use; the text must not hide that.
-    assert.match(b.text, /this computer the one in use/);
+    // Renewing makes this computer the one in use and stops any other;
+    // the text must not hide that.
+    assert.match(b.text, /this computer the one in use, and any other computer stops publishing/);
   }
 });
 
@@ -70,10 +72,16 @@ test("the handover check also brings the key's expiry, and clearing forgets it",
 test("a handover answer for an identity that is no longer open is dropped", async () => {
   activeIdentity.set({ username: "alice", name: "alice", domain: "mesh.example" });
   keyExpiresAt.set(NOW);
+  let asked = 0;
   api.handoverStatus = async () => {
+    asked += 1;
+    // Bob is opened, with his own expiry, while Alice's answer is in flight.
     activeIdentity.set({ username: "bob", name: "bob", domain: "mesh.example" });
+    keyExpiresAt.set(NOW + 9 * DAY);
     return { in_use_here: true, key_expires_at: NOW + DAY };
   };
   await refreshHandover();
-  assert.equal(get(keyExpiresAt), NOW, "bob's answer must not replace alice's");
+  assert.equal(asked, 1);
+  assert.equal(get(activeIdentity).username, "bob");
+  assert.equal(get(keyExpiresAt), NOW + 9 * DAY, "alice's answer must not replace bob's");
 });

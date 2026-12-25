@@ -92,7 +92,7 @@
         disabled={busy}
       />
       <button type="submit" class="primary" disabled={busy}>
-        {busy ? "Working…" : b.button}
+        {busy ? `${b.button}…` : b.button}
       </button>
     </form>
     {#if failure}<p class="error">{failure}</p>{/if}
