@@ -15,7 +15,7 @@ const { activeIdentity } = await server.ssrLoadModule("/src/lib/stores/identity.
 const {
   wallFeed, wallPolicy, wallError, loadWall, postToWall, deleteFromWall,
   charCount, canPost, clearWall, wallLoaded, wallEmpty, wallDraft, wallConfirming, wallUnchecked,
-  wallShowsOnHome, isContact, withMention, contactFor,
+  wallShowsOnHome, isContact, withMention, contactFor, refreshWall,
 } = await server.ssrLoadModule("/src/lib/stores/wall.ts");
 const { contacts } = await server.ssrLoadModule("/src/lib/stores/contacts.ts");
 
@@ -24,6 +24,15 @@ const policy = (o = {}) => ({
 });
 const feed = (posts, unchecked = 0) => ({ posts, unchecked });
 const post = (id, o = {}) => ({ id, author: "alice@a.test", origin: "a.test", ts: 1, text: id, mine: true, ...o });
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+// Fails instead of hanging when `p` does not settle soon.
+function within(p, ms = 1000) {
+  return Promise.race([
+    p,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("still waiting")), ms).unref()),
+  ]);
+}
 
 // A mocked call that says when it was made and answers when told to.
 function held() {
@@ -410,4 +419,153 @@ test("contactFor answers null when the wall was cleared meanwhile", async () => 
   clearWall();
   h.answer.resolve();
   assert.equal(await result, null);
+});
+
+test("a refresh brings in a post made elsewhere", async () => {
+  api.wallFeed = async () => feed([post("a")]);
+  await loadWall();
+  api.wallFeed = async () => feed([post("b", { mine: false, author: "bob@b.test" }), post("a")]);
+  await refreshWall();
+  assert.deepEqual(get(wallFeed).map((p) => p.id), ["b", "a"]);
+});
+
+test("a refresh with nothing new leaves the feed alone", async () => {
+  let asked = 0;
+  api.wallFeed = async () => {
+    asked++;
+    return feed([post("a")]);
+  };
+  await loadWall();
+  let updates = 0;
+  const stop = wallFeed.subscribe(() => updates++);
+  const policyBefore = get(wallPolicy);
+  let policyUpdates = 0;
+  const stopPolicy = wallPolicy.subscribe(() => policyUpdates++);
+  await refreshWall();
+  assert.equal(updates, 1, "subscribe only");
+  assert.equal(policyUpdates, 1, "subscribe only");
+  assert.equal(get(wallPolicy), policyBefore);
+  assert.equal(asked, 2, "the refresh did look");
+  stop();
+  stopPolicy();
+});
+
+test("a refresh that fails keeps the wall on screen and says nothing", async () => {
+  api.wallFeed = async () => feed([post("a")]);
+  await loadWall();
+  api.wallFeed = async () => {
+    throw { kind: "network", message: "timed out" };
+  };
+  await refreshWall();
+  assert.deepEqual(get(wallFeed).map((p) => p.id), ["a"]);
+  assert.equal(get(wallPolicy)?.available, true);
+  assert.equal(get(wallError), null);
+  assert.equal(get(wallLoaded), true);
+  api.wallFeed = async () => feed([post("d"), post("a")]);
+  await refreshWall();
+  assert.deepEqual(get(wallFeed).map((p) => p.id), ["d", "a"], "and the next one works");
+});
+
+test("a wall that comes back after the node said it had none is shown again", async () => {
+  await loadWall();
+  api.wallPolicy = async () => policy({ available: false });
+  await refreshWall();
+  assert.equal(get(wallPolicy)?.available, false);
+  api.wallPolicy = async () => policy();
+  api.wallFeed = async () => feed([post("back")]);
+  await refreshWall();
+  assert.deepEqual(get(wallFeed).map((p) => p.id), ["back"]);
+});
+
+test("a slow node still gets its posts shown when the next minute comes first", async () => {
+  await loadWall();
+  const slow = held();
+  let asked = 0;
+  // The first look answers late; any look after it would never answer.
+  api.wallFeed = () => {
+    asked++;
+    api.wallFeed = () => {
+      asked++;
+      return new Promise(() => {});
+    };
+    return slow.fn();
+  };
+  const first = refreshWall();
+  await slow.started;
+  const second = refreshWall();
+  slow.answer.resolve(feed([post("late")]));
+  await within(Promise.all([first, second]));
+  assert.deepEqual(get(wallFeed).map((p) => p.id), ["late"]);
+  assert.equal(asked, 1, "the second waited for the first");
+});
+
+test("a refresh keeps the text being written", async () => {
+  await loadWall();
+  wallDraft.set("half a thought");
+  api.wallFeed = async () => feed([post("c", { mine: false })]);
+  await refreshWall();
+  assert.deepEqual(get(wallFeed).map((p) => p.id), ["c"], "the refresh landed");
+  assert.equal(get(wallDraft), "half a thought");
+});
+
+test("a refresh that answers after a post does not take the post away", async () => {
+  await loadWall();
+  const slow = held();
+  api.wallFeed = slow.fn;
+  const refreshing = refreshWall();
+  await slow.started;
+  api.wallPost = async () => post("new");
+  await postToWall("new");
+  slow.answer.resolve(feed([]));
+  await refreshing;
+  assert.deepEqual(get(wallFeed).map((p) => p.id), ["new"]);
+});
+
+test("a refresh before the wall ever loaded does nothing", async () => {
+  let asked = 0;
+  api.wallFeed = async () => {
+    asked++;
+    return feed([post("a")]);
+  };
+  await refreshWall();
+  assert.equal(asked, 0);
+  assert.deepEqual(get(wallFeed), []);
+});
+
+test("after a switch, a refresh does not wait on the last identity's", async () => {
+  await loadWall();
+  const slow = held();
+  api.wallFeed = slow.fn;
+  void refreshWall();
+  await slow.started;
+  clearWall();
+  activeIdentity.set({ username: "bob" });
+  api.wallFeed = async () => feed([post("bobs", { author: "bob@b.test" })]);
+  await loadWall();
+  api.wallFeed = async () => feed([post("bobs2", { author: "bob@b.test" }), post("bobs", { author: "bob@b.test" })]);
+  await within(refreshWall());
+  slow.answer.resolve(feed([post("alices")]));
+  await settle();
+  assert.deepEqual(get(wallFeed).map((p) => p.id), ["bobs2", "bobs"]);
+});
+
+test("a refresh that never answers is given up on after two minutes", async () => {
+  await loadWall();
+  api.wallFeed = () => new Promise(() => {});
+  void refreshWall(1_000);
+  api.wallFeed = async () => feed([post("fresh")]);
+  await within(refreshWall(1_000 + 121_000));
+  assert.deepEqual(get(wallFeed).map((p) => p.id), ["fresh"]);
+});
+
+test("a wall whose first load failed is loaded again by the refresh", async () => {
+  api.wallFeed = async () => {
+    throw { kind: "network", message: "timed out" };
+  };
+  await loadWall();
+  assert.equal(get(wallPolicy), null);
+  api.wallFeed = async () => feed([post("up")]);
+  await refreshWall();
+  assert.deepEqual(get(wallFeed).map((p) => p.id), ["up"]);
+  assert.equal(get(wallError), null);
 });

@@ -110,6 +110,57 @@ export async function loadWall(): Promise<void> {
   }
 }
 
+/// Set `store` to `value` only when it differs, so a check that found
+/// nothing new leaves the screen alone.
+function setIfChanged<T>(store: { set: (v: T) => void }, now: T, value: T): void {
+  if (JSON.stringify(now) !== JSON.stringify(value)) store.set(value);
+}
+
+let refreshing: Promise<void> | null = null;
+let refreshStarted = 0;
+/// A refresh with no answer after this long is given up on.
+const REFRESH_GIVES_UP_MS = 120_000;
+
+/// Look again at the wall without disturbing what is on screen: nothing
+/// changes when nothing is new, and a failure leaves the wall as it is to be
+/// tried again next time. A wall whose first load failed is loaded again.
+/// While a refresh is on its way, another call shares it rather than
+/// overtaking it, so a node slower than the timer still gets its answers
+/// shown; one that has not answered in two minutes is given up on.
+export function refreshWall(now: number = Date.now()): Promise<void> {
+  if (get(wallPolicy) === null) {
+    // Still loading, or the load failed and says so.
+    return get(wallError) === null ? Promise.resolve() : loadWall();
+  }
+  if (!refreshing || now - refreshStarted > REFRESH_GIVES_UP_MS) {
+    refreshStarted = now;
+    const run = lookAgain().finally(() => {
+      if (refreshing === run) refreshing = null;
+    });
+    refreshing = run;
+  }
+  return refreshing;
+}
+
+async function lookAgain(): Promise<void> {
+  const start = session;
+  const load = ++loads;
+  try {
+    const identity = currentIdentity();
+    const [policy, feed] = await Promise.all([
+      api.wallPolicy(identity),
+      api.wallFeed(identity),
+    ]);
+    if (session !== start || loads !== load) return;
+    setIfChanged(wallPolicy, get(wallPolicy), policy);
+    setIfChanged(wallFeed, get(wallFeed), policy.available ? feed.posts : []);
+    setIfChanged(wallUnchecked, get(wallUnchecked), policy.available ? feed.unchecked : 0);
+    wallLoaded.set(policy.available);
+  } catch (err) {
+    console.warn("wall refresh failed", err);
+  }
+}
+
 /// Returns whether the post went out; `wallError` says why not. The draft is
 /// cleared only if it is still the text that was sent, for the same identity.
 export async function postToWall(text: string): Promise<boolean> {
@@ -197,6 +248,9 @@ export async function contactFor(author: string): Promise<string | null> {
 
 export function clearWall(): void {
   session += 1;
+  // A refresh on its way belongs to the identity before; the next one must
+  // not wait for it.
+  refreshing = null;
   wallFeed.set([]);
   wallPolicy.set(null);
   wallError.set(null);

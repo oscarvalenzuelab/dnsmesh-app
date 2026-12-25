@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick, type Snippet } from "svelte";
+  import { onDestroy, onMount, tick, type Snippet } from "svelte";
   import { goto } from "$app/navigation";
   import { errorText } from "$lib/api";
   import { activeIdentity } from "$lib/stores/identity";
@@ -12,6 +12,7 @@
     wallDraft,
     wallConfirming,
     loadWall,
+    refreshWall,
     postToWall,
     deleteFromWall,
     charCount,
@@ -53,6 +54,62 @@
       wallError.set(null);
       void loadWall();
     }
+  });
+
+  // Look for new posts once a minute while the wall is on screen, and as
+  // soon as the window is shown or brought to the front again. Opening the
+  // wall loads it anyway.
+  const WALL_REFRESH_MS = 60_000;
+  onMount(() => {
+    const refreshIfShown = () => {
+      if (document.visibilityState === "visible") void refreshWall();
+    };
+    const handle = setInterval(refreshIfShown, WALL_REFRESH_MS);
+    document.addEventListener("visibilitychange", refreshIfShown);
+    window.addEventListener("focus", refreshIfShown);
+    return () => {
+      clearInterval(handle);
+      document.removeEventListener("visibilitychange", refreshIfShown);
+      window.removeEventListener("focus", refreshIfShown);
+    };
+  });
+
+  // New posts go on top. For a reader scrolled down the feed, keep the post
+  // they are looking at where it is instead of pushing it down the screen.
+  let feedEl = $state<HTMLUListElement | null>(null);
+  function scrollParent(el: HTMLElement): HTMLElement {
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const overflow = getComputedStyle(p).overflowY;
+      if ((overflow === "auto" || overflow === "scroll") && p.scrollHeight > p.clientHeight) {
+        return p;
+      }
+    }
+    return (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
+  }
+  $effect.pre(() => {
+    void $wallFeed;
+    const list = feedEl;
+    if (!list) return;
+    const parent = scrollParent(list);
+    if (parent.scrollTop <= 0) return;
+    const parentTop =
+      parent === document.scrollingElement ? 0 : parent.getBoundingClientRect().top;
+    // Every post from the first one in view down, so the first that is
+    // still there after the update can be put back, even if others went.
+    const items = Array.from(list.children) as HTMLElement[];
+    const first = items.findIndex((li) => li.getBoundingClientRect().bottom > parentTop);
+    if (first < 0) return;
+    const marks = items
+      .slice(first)
+      .map((li) => ({ key: li.dataset.key, top: li.getBoundingClientRect().top }));
+    void tick().then(() => {
+      const now = new Map(
+        (Array.from(list.children) as HTMLElement[]).map((li) => [li.dataset.key, li]),
+      );
+      const mark = marks.find((m) => now.has(m.key));
+      const again = mark && now.get(mark.key);
+      if (mark && again) parent.scrollTop += again.getBoundingClientRect().top - mark.top;
+    });
   });
 
   async function submit() {
@@ -254,9 +311,9 @@
       {#if $wallEmpty}
         <p class="muted small">Nothing on the wall yet.</p>
       {:else if $wallFeed.length > 0}
-        <ul class="feed">
+        <ul class="feed" bind:this={feedEl}>
           {#each $wallFeed as p (`${p.author}/${p.id}`)}
-            <li class="post">
+            <li class="post" data-key={postKey(p)}>
               {#if p.mine}
                 <span
                   class="avatar"
