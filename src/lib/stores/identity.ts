@@ -28,11 +28,16 @@ export const republishError = writable<string | null>(null);
 // "Use it here". True until the host says otherwise.
 export const inUseHere = writable<boolean>(true);
 
+// When the node stops accepting this computer's login key, in Unix
+// seconds; `null` when unknown.
+export const keyExpiresAt = writable<number | null>(null);
+
 export function clearIdentityHealth(): void {
   publishedStatus.set(null);
   identityHealth.set(null);
   republishError.set(null);
   inUseHere.set(true);
+  keyExpiresAt.set(null);
 }
 
 /** Ask the host whether this computer is the one in use. Local only, no
@@ -44,6 +49,7 @@ export async function refreshHandover(): Promise<void> {
     const status = await api.handoverStatus();
     if (get(activeIdentity)?.username !== who) return;
     inUseHere.set(status.in_use_here);
+    keyExpiresAt.set(status.key_expires_at ?? null);
   } catch (err) {
     console.warn("[handover] status check failed:", err);
   }

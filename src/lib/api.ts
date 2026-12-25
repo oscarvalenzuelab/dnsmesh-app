@@ -176,6 +176,9 @@ export interface UpdatePublishArgs {
     tsig_secret_base64?: string | null;
     /** The node's HTTP address. Left out, the saved one is kept. */
     endpoint?: string | null;
+    /** When the node stops accepting the key, Unix seconds. Read only with
+     * a fresh `tsig_secret_base64`; otherwise the saved expiry is kept. */
+    tsig_expires_at?: number | null;
   } | null;
   resolvers?: string[] | null;
   /**
@@ -673,7 +676,12 @@ export type MaybeRepublishResult =
   | { action: "not_in_use" };
 
 // Whether the unlocked account is the one in use on this computer.
-export type HandoverStatus = { in_use_here: boolean };
+export type HandoverStatus = {
+  in_use_here: boolean;
+  /** When the node stops accepting this computer's login key, Unix
+   * seconds; `null` when unknown. */
+  key_expires_at: number | null;
+};
 
 // What "Use it here" did.
 export type TakeOverResult = {

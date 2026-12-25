@@ -14,5 +14,6 @@ export function registeredPublish(
     tsig_algorithm: registered.algorithm,
     tsig_secret_base64: registered.secret_base64,
     endpoint: registered.endpoint,
+    tsig_expires_at: registered.expires_at,
   };
 }

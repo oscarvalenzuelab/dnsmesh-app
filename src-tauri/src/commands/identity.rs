@@ -756,6 +756,11 @@ pub struct PublishConfigInput {
     /// keeps the one already saved for the same zone.
     #[serde(default)]
     pub endpoint: Option<String>,
+    /// When the node stops accepting this key (`register_tsig`'s
+    /// `expires_at`). Only read with a fresh secret; otherwise the saved
+    /// expiry of the same key is kept.
+    #[serde(default)]
+    pub tsig_expires_at: Option<i64>,
 }
 
 /// An endpoint as saved: checked by the same rule the wall applies before
@@ -776,6 +781,33 @@ fn carry_endpoint(publish: &mut PublishConfig, prior: Option<&PublishConfig>) {
         && let Some(prior) = prior.filter(|p| p.zone.eq_ignore_ascii_case(&publish.zone))
     {
         publish.endpoint.clone_from(&prior.endpoint);
+    }
+}
+
+/// What a save keeps from the saved publish block: the node's address, and
+/// the key's expiry when the key is the same one.
+fn carry_over(
+    mut publish: PublishConfig,
+    prior: Option<&PublishConfig>,
+    fresh_key: bool,
+) -> PublishConfig {
+    carry_endpoint(&mut publish, prior);
+    if !fresh_key {
+        carry_key_expiry(&mut publish, prior);
+    }
+    publish
+}
+
+/// Keep the saved expiry of the same key when a save names none. Only for
+/// a save without a fresh secret: a new key never inherits the old key's
+/// expiry, since the node gave it its own.
+fn carry_key_expiry(publish: &mut PublishConfig, prior: Option<&PublishConfig>) {
+    if publish.tsig_expires_at.is_none()
+        && let Some(prior) = prior.filter(|p| {
+            p.zone.eq_ignore_ascii_case(&publish.zone) && p.tsig_key_name == publish.tsig_key_name
+        })
+    {
+        publish.tsig_expires_at = prior.tsig_expires_at;
     }
 }
 
@@ -840,6 +872,7 @@ pub(crate) fn materialise_publish_block(
         tsig_key_name: input.tsig_key_name,
         tsig_algorithm: input.tsig_algorithm,
         tsig_secret_path: final_path,
+        tsig_expires_at: input.tsig_expires_at,
     })
 }
 
@@ -898,10 +931,7 @@ pub async fn update_publish_config(
     let prior = state
         .load_identity_config(&username)
         .map_err(CommandError::from)?;
-    let publish = publish.map(|mut p| {
-        carry_endpoint(&mut p, prior.publish.as_ref());
-        p
-    });
+    let publish = publish.map(|p| carry_over(p, prior.publish.as_ref(), fresh_key));
     // `claim_via: None` in the args preserves the prior value (so a
     // settings-page save that only touches publish doesn't wipe the
     // user's configured provider zones). `Some(vec![])` clears it.
@@ -1037,8 +1067,10 @@ fn republish_outcome(result: Result<(), dnsmesh_client::ClientError>) -> MaybeRe
         Err(ClientError::Net(
             NetError::UpdateUnauthorized { .. } | NetError::NotInUseHere { .. },
         )) => MaybeRepublishResult::NotInUse,
+        // The app's own wording, so a cause it knows (such as an unsigned
+        // answer from the network) says what to try.
         Err(e) => MaybeRepublishResult::Failed {
-            reason: e.to_string(),
+            reason: CommandError::from(e).message,
         },
     }
 }
@@ -1141,6 +1173,10 @@ pub async fn maybe_republish_identity(
 #[derive(Debug, Clone, Serialize)]
 pub struct HandoverStatus {
     pub in_use_here: bool,
+    /// When the node stops accepting the saved login key, in Unix seconds.
+    /// `None` when nothing is unlocked, there is no publish block, or the
+    /// node gave no expiry.
+    pub key_expires_at: Option<i64>,
 }
 
 /// Report whether this computer is the one in use for the unlocked
@@ -1168,7 +1204,19 @@ pub async fn handover_status(state: State<'_, AppState>) -> CommandResult<Handov
         }
         None => true,
     };
-    Ok(HandoverStatus { in_use_here })
+    // Read from disk so a key just renewed or re-registered shows at once.
+    // A config that cannot be read says nothing about the expiry.
+    let key_expires_at = guard.as_ref().and_then(|active| {
+        state
+            .load_identity_config(&active.username)
+            .ok()
+            .and_then(|cfg| cfg.publish)
+            .and_then(|p| p.tsig_expires_at)
+    });
+    Ok(HandoverStatus {
+        in_use_here,
+        key_expires_at,
+    })
 }
 
 /// Switch the active identity. The supplied passphrase unlocks the
@@ -1270,6 +1318,19 @@ mod tests {
             republish_outcome(Err(gated)),
             MaybeRepublishResult::NotInUse
         ));
+        // An unsigned answer came from the network, not the node: it says
+        // nothing about who is in use, and the reason says what to try.
+        let unsigned = ClientError::Net(NetError::UpdateUnsigned {
+            name: "id-x.mesh.local".into(),
+            server: "192.0.2.1:53".into(),
+            detail: "UDP: missing tsig; TCP: missing tsig".into(),
+        });
+        match republish_outcome(Err(unsigned)) {
+            MaybeRepublishResult::Failed { reason } => {
+                assert!(reason.contains("VPN"), "{reason}");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
         let servfail = ClientError::Net(NetError::UpdateRejected {
             name: "id-x.mesh.local".into(),
             server: "192.0.2.1:53".into(),
@@ -1285,6 +1346,39 @@ mod tests {
         ));
     }
 
+    /// A save of the same key keeps its expiry, a save naming a different
+    /// key or zone does not, and a freshly minted key never inherits one.
+    #[test]
+    fn a_save_keeps_the_expiry_of_the_same_key_only() {
+        let mut prior = publish_for("Mesh.Example", None);
+        prior.tsig_expires_at = Some(1_900_000_000);
+        let same = carry_over(publish_for("mesh.example", None), Some(&prior), false);
+        assert_eq!(same.tsig_expires_at, Some(1_900_000_000));
+
+        let mut other_key = publish_for("mesh.example", None);
+        other_key.tsig_key_name = "k2".into();
+        assert_eq!(
+            carry_over(other_key, Some(&prior), false).tsig_expires_at,
+            None
+        );
+        assert_eq!(
+            carry_over(publish_for("other.example", None), Some(&prior), false).tsig_expires_at,
+            None
+        );
+        assert_eq!(
+            carry_over(publish_for("mesh.example", None), Some(&prior), true).tsig_expires_at,
+            None,
+            "a new key does not inherit the old expiry"
+        );
+        // A save that names an expiry keeps its own.
+        let mut named = publish_for("mesh.example", None);
+        named.tsig_expires_at = Some(1_800_000_000);
+        assert_eq!(
+            carry_over(named, Some(&prior), false).tsig_expires_at,
+            Some(1_800_000_000)
+        );
+    }
+
     fn publish_for(zone: &str, endpoint: Option<&str>) -> PublishConfig {
         PublishConfig {
             zone: zone.into(),
@@ -1293,6 +1387,7 @@ mod tests {
             tsig_algorithm: "hmac-sha256".into(),
             tsig_secret_path: "tsig.key".into(),
             endpoint: endpoint.map(str::to_string),
+            tsig_expires_at: None,
         }
     }
 

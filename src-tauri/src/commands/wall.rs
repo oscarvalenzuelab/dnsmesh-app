@@ -554,6 +554,7 @@ mod tests {
             tsig_algorithm: "hmac-sha256".into(),
             tsig_secret_path: "tsig.key".into(),
             endpoint: endpoint.map(str::to_string),
+            tsig_expires_at: None,
         }
     }
 

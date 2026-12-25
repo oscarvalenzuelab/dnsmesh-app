@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+import { get } from "svelte/store";
+
+const server = await createServer({
+  configFile: false,
+  resolve: { alias: { $lib: fileURLToPath(new URL("../src/lib", import.meta.url)) } },
+  server: { middlewareMode: true, ws: false, hmr: false, watch: null },
+});
+after(() => server.close());
+const { accountBanner, KEY_WARNING_SECONDS } = await server.ssrLoadModule(
+  "/src/lib/accountBanner.ts",
+);
+const { api } = await server.ssrLoadModule("/src/lib/api.ts");
+const { activeIdentity, keyExpiresAt, refreshHandover, clearIdentityHealth } =
+  await server.ssrLoadModule("/src/lib/stores/identity.ts");
+
+const NOW = 1_800_000_000;
+const DAY = 86_400;
+
+test("nothing to say while in use with a key far from expiry, or an unknown expiry", () => {
+  assert.equal(accountBanner({ inUseHere: true, keyExpiresAt: null, now: NOW }), null);
+  assert.equal(
+    accountBanner({ inUseHere: true, keyExpiresAt: NOW + KEY_WARNING_SECONDS + 1, now: NOW }),
+    null,
+  );
+});
+
+test("a key that runs out within two weeks warns, and the sentence names the button", () => {
+  const b = accountBanner({ inUseHere: true, keyExpiresAt: NOW + 3 * DAY, now: NOW });
+  assert.equal(b.tone, "warn");
+  assert.equal(b.button, "Renew key");
+  assert.match(b.title, /runs out in 3 days/);
+  assert.ok(b.text.includes(`press ${b.button}`), b.text);
+  assert.equal(KEY_WARNING_SECONDS, 14 * DAY);
+});
+
+test("an expired key is an alarm whether or not the gate has closed yet", () => {
+  for (const inUseHere of [true, false]) {
+    const b = accountBanner({ inUseHere, keyExpiresAt: NOW - 2 * DAY, now: NOW });
+    assert.equal(b.tone, "alarm", `inUseHere=${inUseHere}`);
+    assert.equal(b.button, "Renew key");
+    assert.match(b.title, /has run out/);
+    assert.match(b.text, /2 days ago/);
+    assert.ok(b.text.includes(`press ${b.button}`), b.text);
+    // Renewing makes this computer the one in use; the text must not hide that.
+    assert.match(b.text, /this computer the one in use/);
+  }
+});
+
+test("another computer in use, with a key that has not run out, keeps the Use it here wording", () => {
+  for (const keyExpiresAt of [null, NOW + 30 * DAY, NOW + DAY]) {
+    const b = accountBanner({ inUseHere: false, keyExpiresAt, now: NOW });
+    assert.equal(b.button, "Use it here", `expiry ${keyExpiresAt}`);
+    assert.match(b.title, /in use on another computer/);
+  }
+});
+
+test("the handover check also brings the key's expiry, and clearing forgets it", async () => {
+  activeIdentity.set({ username: "alice", name: "alice", domain: "mesh.example" });
+  api.handoverStatus = async () => ({ in_use_here: true, key_expires_at: NOW + DAY });
+  await refreshHandover();
+  assert.equal(get(keyExpiresAt), NOW + DAY);
+  clearIdentityHealth();
+  assert.equal(get(keyExpiresAt), null);
+});
+
+test("a handover answer for an identity that is no longer open is dropped", async () => {
+  activeIdentity.set({ username: "alice", name: "alice", domain: "mesh.example" });
+  keyExpiresAt.set(NOW);
+  api.handoverStatus = async () => {
+    activeIdentity.set({ username: "bob", name: "bob", domain: "mesh.example" });
+    return { in_use_here: true, key_expires_at: NOW + DAY };
+  };
+  await refreshHandover();
+  assert.equal(get(keyExpiresAt), NOW, "bob's answer must not replace alice's");
+});
