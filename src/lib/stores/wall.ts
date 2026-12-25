@@ -117,15 +117,23 @@ function setIfChanged<T>(store: { set: (v: T) => void }, now: T, value: T): void
 }
 
 let refreshing: Promise<void> | null = null;
+let refreshStarted = 0;
+/// A refresh with no answer after this long is given up on.
+const REFRESH_GIVES_UP_MS = 120_000;
 
-/// Look again at a wall the node has already answered about, without
-/// disturbing what is on screen: nothing changes when nothing is new, and a
-/// failure leaves the wall as it is to be tried again next time. A refresh
-/// still on its way is waited for rather than overtaken, so a slow node
-/// still gets its answers shown.
-export function refreshWall(): Promise<void> {
-  if (get(wallPolicy) === null) return Promise.resolve();
-  if (!refreshing) {
+/// Look again at the wall without disturbing what is on screen: nothing
+/// changes when nothing is new, and a failure leaves the wall as it is to be
+/// tried again next time. A wall whose first load failed is loaded again.
+/// While a refresh is on its way, another call shares it rather than
+/// overtaking it, so a node slower than the timer still gets its answers
+/// shown; one that has not answered in two minutes is given up on.
+export function refreshWall(now: number = Date.now()): Promise<void> {
+  if (get(wallPolicy) === null) {
+    // Still loading, or the load failed and says so.
+    return get(wallError) === null ? Promise.resolve() : loadWall();
+  }
+  if (!refreshing || now - refreshStarted > REFRESH_GIVES_UP_MS) {
+    refreshStarted = now;
     const run = lookAgain().finally(() => {
       if (refreshing === run) refreshing = null;
     });
