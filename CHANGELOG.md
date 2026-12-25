@@ -21,13 +21,14 @@ breaking wire-format changes there will be reflected here.
 
 - A warning two weeks before your publishing key runs out, with a Renew
   key button. Once it has run out the banner turns red. Renewing makes
-  this computer the one in use. (#108)
+  this computer the one in use, and any other computer stops publishing.
+  (#108)
 
 ### Fixed
 
 - When a router or internet provider answered DNS without a signature,
   the app said the account was in use on another computer. It now says to
-  try a VPN or another network, and stays the computer in use.
+  try a VPN or another network, and this computer stays the one in use.
   (dnsmesh-rs#68, #108)
 
 ## [0.1.0-alpha.26] - 2026-12-24
