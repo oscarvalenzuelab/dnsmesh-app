@@ -32,6 +32,8 @@ export function nameConfirmed(typed: string, name: string): boolean {
 }
 
 export async function deleteIdentity(args: DeleteArgs): Promise<DeleteOutcome> {
+  // What the screen shows now, which may be newer than `wasActive`.
+  const shown = args.wasActive || get(activeIdentity)?.username === args.username;
   if (args.removeFromDns) {
     if (!args.wasActive) {
       return { kind: "failed", message: "Open this identity first to remove its records from DNS." };
@@ -51,7 +53,7 @@ export async function deleteIdentity(args: DeleteArgs): Promise<DeleteOutcome> {
   }
   // A delete that failed may still have locked it, so ask either way.
   await refreshActiveIdentity();
-  if (args.wasActive && get(activeIdentity)?.username !== args.username) {
+  if (shown && get(activeIdentity)?.username !== args.username) {
     clearInbox();
     clearSent();
     contacts.set([]);

@@ -122,3 +122,12 @@ test("the typed name has to match the identity's name", () => {
   assert.equal(nameConfirmed("", "alice"), false);
   assert.equal(nameConfirmed("ALICE", "alice"), false);
 });
+
+test("an identity opened elsewhere just before its delete is cleared from the screen", async () => {
+  // The page thought it was locked; it was opened before the delete ran.
+  const out = await deleteIdentity({ username: "alice", wasActive: false, removeFromDns: false });
+  assert.deepEqual(out, { kind: "deleted" });
+  assert.equal(get(activeIdentity), null);
+  assert.deepEqual(get(inbox), []);
+  assert.deepEqual(get(contacts), []);
+});

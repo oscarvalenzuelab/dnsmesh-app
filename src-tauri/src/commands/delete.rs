@@ -48,7 +48,7 @@ pub(crate) async fn unpublish_active(
         if !active.publish_configured {
             return Err(CommandError::new(
                 "publish_unconfigured",
-                "This identity has no node to publish to, so there is nothing to remove from DNS.",
+                "This identity is not set up to publish to a node, so this computer cannot remove its records from DNS.",
             ));
         }
         active.client.clone()
@@ -166,6 +166,7 @@ mod tests {
         let marker = state.identity_dir("bob").join("marker");
         std::fs::write(&marker, b"bob's").unwrap();
         delete_local(&state, "alice").await.unwrap();
+        assert!(!state.identity_dir("alice").exists());
         assert_eq!(std::fs::read(&marker).unwrap(), b"bob's");
         assert_eq!(
             std::fs::read(state.identity_db_path("bob")).unwrap(),
@@ -192,6 +193,7 @@ mod tests {
         make(&state, "alice").await;
         make(&state, "bob").await;
         delete_local(&state, "alice").await.unwrap();
+        assert!(!state.identity_dir("alice").exists());
         assert_eq!(state.active.read().await.as_ref().unwrap().username, "bob");
         assert_eq!(state.load_index().unwrap().active.as_deref(), Some("bob"));
     }
@@ -203,6 +205,8 @@ mod tests {
         make(&state, "keyholder").await;
         let dir = state.identity_dir("keyholder");
         crate::tsig_secret::store(&dir, "keyholder", b"login-key", &[7u8; 32]).unwrap();
+        let before = crate::tsig_secret::peek(&dir, "keyholder", &[7u8; 32], None).unwrap();
+        assert_eq!(before.as_deref(), Some(&b"login-key"[..]));
         delete_local(&state, "keyholder").await.unwrap();
         let left = crate::tsig_secret::peek(&dir, "keyholder", &[7u8; 32], None).unwrap();
         assert_eq!(left, None);
@@ -304,7 +308,7 @@ mod tests {
         let store = std::sync::Arc::new(dnsmesh_net::InMemoryDnsStore::new());
         alice_on(&state, &store).await;
         let before = everything(&store).await;
-        assert!(!before.is_empty());
+        assert_ne!(before, Vec::new());
         let err = unpublish_active(&state, "bob").await.unwrap_err();
         assert_eq!(err.kind, "identity_changed");
         assert_eq!(

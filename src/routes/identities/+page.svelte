@@ -1096,7 +1096,8 @@
                     <strong>This cannot be undone.</strong> Deleting
                     {ident.name}@{ident.domain} removes its keys, messages,
                     contacts and settings from this computer. Without a
-                    backup, nobody can get them back.
+                    backup or another computer that has it, they cannot be
+                    brought back.
                   </p>
                   {#if ident.is_active}
                     <p class="small">
@@ -1112,7 +1113,7 @@
                     </label>
                     {#if deleteDns}
                       <p class="warn small">
-                        People will not find this identity any more. If you
+                        People will soon stop finding this identity. If you
                         use it on another computer, people cannot reach you
                         there either, until that computer publishes it again.
                       </p>
