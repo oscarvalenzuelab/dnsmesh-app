@@ -3,9 +3,9 @@
   import { goto } from "$app/navigation";
   import { get } from "svelte/store";
   import { activeIdentity } from "$lib/stores/identity";
-  import { hydrateInbox } from "$lib/stores/inbox";
+  import { checkForRequests, hydrateInbox } from "$lib/stores/inbox";
   import { refreshContacts } from "$lib/stores/contacts";
-  import { intros, refreshIntros } from "$lib/stores/intros";
+  import { intros } from "$lib/stores/intros";
   import { groupInvites, refreshGroups } from "$lib/stores/groups";
   import { groupKey } from "$lib/stores/conversations";
   import GroupInvite from "$lib/components/GroupInvite.svelte";
@@ -50,7 +50,7 @@
     }
     loading = true;
     try {
-      await Promise.all([refreshIntros(), refreshGroups()]);
+      await Promise.all([checkForRequests(), refreshGroups()]);
     } catch (err) {
       listError = isCommandError(err) ? err.message : String(err);
     } finally {

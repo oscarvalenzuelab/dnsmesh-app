@@ -11,6 +11,8 @@ import { activeIdentity } from "$lib/stores/identity";
 
 export const intros = writable<IntroView[]>([]);
 export const introCount = derived(intros, ($i) => $i.length);
+/// Whose requests `intros` holds once read, or null before the first read.
+export const introsLoadedFor = writable<string | null>(null);
 
 // Refresh the in-memory list from the backend. Identity-change-mid-flight
 // guard mirrors the inbox/sent stores so a stale identity's intros never
@@ -20,19 +22,28 @@ export const introCount = derived(intros, ($i) => $i.length);
 // in `listError`; the background poller in `+layout.svelte` calls this
 // through a `.catch()` that logs + drops, so a transient backend hiccup
 // in the badge refresh doesn't block the inbox poll.
+// Goes up with every clear, so a read that started before a lock or switch
+// cannot land after it, even when the same identity is unlocked again.
+let session = 0;
+
 export async function refreshIntros(): Promise<void> {
+  const start = session;
   const identityAtStart = get(activeIdentity)?.username ?? null;
   if (identityAtStart === null) {
     intros.set([]);
+    introsLoadedFor.set(null);
     return;
   }
   const rows = await api.introList();
-  if (get(activeIdentity)?.username !== identityAtStart) return;
+  if (session !== start || get(activeIdentity)?.username !== identityAtStart) return;
   intros.set(rows);
+  introsLoadedFor.set(identityAtStart);
 }
 
 // Drop the in-memory list on lock so a stale count doesn't bleed across
 // the identity boundary.
 export function clearIntros(): void {
+  session += 1;
   intros.set([]);
+  introsLoadedFor.set(null);
 }

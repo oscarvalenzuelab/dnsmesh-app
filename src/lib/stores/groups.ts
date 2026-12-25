@@ -19,6 +19,8 @@ export const MAX_GROUP_PEOPLE = 20;
 const NO_ANSWER_AFTER_SECONDS = 24 * 60 * 60;
 
 export const groups = writable<GroupView[]>([]);
+/// Whose groups `groups` holds once read, or null before the first read.
+export const groupsLoadedFor = writable<string | null>(null);
 /// Who the last `syncGroups` could not reach.
 export const groupFailures = writable<GroupFailure[]>([]);
 
@@ -53,6 +55,7 @@ export async function refreshGroups(): Promise<void> {
   // Runs with every mail check, so leave the screens alone when nothing
   // changed.
   if (JSON.stringify(list) !== JSON.stringify(get(groups))) groups.set(list);
+  groupsLoadedFor.set(identity);
 }
 
 /// Send what groups still have to say. Meant for the background: problems
@@ -113,6 +116,7 @@ export async function changeGroup(
 export function clearGroups(): void {
   session += 1;
   groups.set([]);
+  groupsLoadedFor.set(null);
   groupFailures.set([]);
 }
 
