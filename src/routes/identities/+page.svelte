@@ -21,6 +21,7 @@
     type RegisteredTsig,
   } from "$lib/api";
   import { registeredPublish } from "$lib/publishConfig";
+  import { deleteIdentity, nameConfirmed } from "$lib/deleteIdentity";
 
   let identities = $state<IdentitySummary[]>([]);
   let busy = $state<boolean>(false);
@@ -617,6 +618,7 @@
   function beginSwitch(username: string) {
     error = "";
     info = "";
+    cancelDelete();
     switchTargetUsername = username;
     switchPassphrase = "";
     switchNeedsPinConfirm = false;
@@ -689,6 +691,75 @@
       }
     } finally {
       busy = false;
+    }
+  }
+
+  // Delete one identity from this computer. One row at a time.
+  let deleteTarget = $state<string>("");
+  let deleteTyped = $state<string>("");
+  let deleteDns = $state<boolean>(false);
+  let deleteBusy = $state<boolean>(false);
+  // Set when removing it from DNS did not fully work. It is still here,
+  // and the user can delete it anyway.
+  let deleteProblem = $state<string>("");
+  let deleteError = $state<string>("");
+
+  function beginDelete(username: string) {
+    error = "";
+    info = "";
+    cancelSwitch();
+    deleteTarget = username;
+    deleteTyped = "";
+    deleteDns = false;
+    deleteProblem = "";
+    deleteError = "";
+  }
+
+  function cancelDelete() {
+    deleteTarget = "";
+    deleteTyped = "";
+    deleteDns = false;
+    deleteProblem = "";
+    deleteError = "";
+  }
+
+  async function submitDelete(ident: IdentitySummary, anyway = false) {
+    deleteError = "";
+    if (!nameConfirmed(deleteTyped, ident.name)) {
+      deleteError = `Type ${ident.name} to confirm.`;
+      return;
+    }
+    busy = true;
+    deleteBusy = true;
+    try {
+      const out = await deleteIdentity({
+        username: ident.username,
+        wasActive: ident.is_active,
+        removeFromDns: deleteDns && ident.is_active && !anyway,
+      });
+      if (out.kind === "deleted") {
+        cancelDelete();
+        info = `Deleted ${ident.name}@${ident.domain} from this computer.`;
+        await reloadList();
+      } else if (out.kind === "dns_failed") {
+        deleteProblem = `Its records could not be removed from DNS: ${out.message}`;
+      } else if (out.kind === "dns_partial") {
+        deleteProblem = `Some of its records may still be in DNS: ${out.left.join(", ")}.`;
+      } else {
+        deleteError = out.message;
+        await reloadList();
+      }
+    } finally {
+      busy = false;
+      deleteBusy = false;
+    }
+  }
+
+  function openExportBackup() {
+    showExportBackup = true;
+    exportBackupError = "";
+    if ($activeIdentity && !exportBackupOutputPath) {
+      exportBackupOutputPath = defaultExportBackupPath($activeIdentity.username);
     }
   }
 
@@ -947,6 +1018,13 @@
                   Open
                 </button>
               {/if}
+              <button
+                type="button"
+                disabled={busy}
+                onclick={() => beginDelete(ident.username)}
+              >
+                Delete
+              </button>
             </td>
           </tr>
           {#if switchTargetUsername === ident.username && !ident.is_active}
@@ -997,6 +1075,87 @@
                       </button>
                     {/if}
                     <button type="button" disabled={busy} onclick={cancelSwitch}>
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              </td>
+            </tr>
+          {/if}
+          {#if deleteTarget === ident.username}
+            <tr class="switch-row">
+              <td colspan="4">
+                <form
+                  class="switch-form"
+                  onsubmit={(e) => {
+                    e.preventDefault();
+                    submitDelete(ident);
+                  }}
+                >
+                  <p class="warn small">
+                    <strong>This cannot be undone.</strong> Deleting
+                    {ident.name}@{ident.domain} removes its keys, messages,
+                    contacts and settings from this computer. Without a
+                    backup or another computer that has it, they cannot be
+                    brought back.
+                  </p>
+                  {#if ident.is_active}
+                    <p class="small">
+                      Want a copy first?
+                      <button type="button" disabled={busy} onclick={openExportBackup}>
+                        Export a backup
+                      </button>
+                      (it opens below, under Import or export).
+                    </p>
+                    <label class="check">
+                      <input type="checkbox" bind:checked={deleteDns} disabled={busy} />
+                      <span>Also remove its records from DNS</span>
+                    </label>
+                    {#if deleteDns}
+                      <p class="warn small">
+                        People will soon stop finding this identity. If you
+                        use it on another computer, people cannot reach you
+                        there either, until that computer publishes it again.
+                      </p>
+                    {/if}
+                  {:else}
+                    <p class="muted small">
+                      To export a backup or remove its records from DNS, open
+                      it first.
+                    </p>
+                  {/if}
+                  <label>
+                    <span>Type <strong>{ident.name}</strong> to confirm</span>
+                    <input type="text" bind:value={deleteTyped} autocomplete="off" />
+                  </label>
+                  {#if deleteProblem}
+                    <p class="error small">
+                      {deleteProblem} It is still on this computer.
+                    </p>
+                  {/if}
+                  {#if deleteError}
+                    <p class="error small">{deleteError}</p>
+                  {/if}
+                  <div class="actions">
+                    {#if deleteProblem}
+                      <button
+                        class="danger"
+                        type="button"
+                        disabled={busy || !nameConfirmed(deleteTyped, ident.name)}
+                        onclick={() => submitDelete(ident, true)}
+                      >
+                        Delete from this computer anyway
+                      </button>
+                    {:else}
+                      <button
+                        class="danger"
+                        type="submit"
+                        disabled={busy || !nameConfirmed(deleteTyped, ident.name)}
+                      >
+                        {deleteBusy ? "Deleting…" : "Delete"}
+                      </button>
+                    {/if}
+                    <button type="button" disabled={busy} onclick={cancelDelete}>
                       Cancel
                     </button>
                   </div>
@@ -1732,6 +1891,14 @@
   }
   .switch-form {
     margin: 0.5rem 0;
+  }
+  label.check {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  label.check input {
+    width: auto;
   }
   .curated-block {
     margin-bottom: 0.85em;
