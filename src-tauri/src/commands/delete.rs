@@ -240,36 +240,26 @@ mod tests {
         alice_on(&state, &store).await;
         let id_name = dnsmesh_core::identity::identity_domain("alice", "mesh.example");
         let pk_name = dnsmesh_core::prekeys::prekey_rrset_name("alice", "mesh.example");
-        assert!(
-            !store
-                .query_txt_record(&id_name)
-                .await
-                .unwrap()
-                .unwrap_or_default()
-                .is_empty()
-        );
+        let records = |name: String| {
+            let store = store.clone();
+            async move {
+                store
+                    .query_txt_record(&name)
+                    .await
+                    .unwrap()
+                    .unwrap_or_default()
+            }
+        };
+        assert_ne!(records(id_name.clone()).await, Vec::<String>::new());
+        assert_ne!(records(pk_name.clone()).await, Vec::<String>::new());
 
         let out = unpublish_active(&state).await.unwrap();
 
         assert!(out.removed.contains(&id_name), "{out:?}");
         assert!(out.removed.contains(&pk_name), "{out:?}");
         assert!(!out.left.contains(&id_name), "{out:?}");
-        assert!(
-            store
-                .query_txt_record(&id_name)
-                .await
-                .unwrap()
-                .unwrap_or_default()
-                .is_empty()
-        );
-        assert!(
-            store
-                .query_txt_record(&pk_name)
-                .await
-                .unwrap()
-                .unwrap_or_default()
-                .is_empty()
-        );
+        assert_eq!(records(id_name).await, Vec::<String>::new());
+        assert_eq!(records(pk_name).await, Vec::<String>::new());
     }
 
     #[tokio::test]
