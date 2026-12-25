@@ -15,6 +15,27 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.25] - 2026-12-24
+
+### Added
+
+- New message requests show up by themselves, with a "requests waiting"
+  button in the top bar and a notification when the app is in the
+  background. (#92)
+- Delete an identity from this computer, from the Identities page. It asks
+  you to type the name, offers a backup first, and can also remove its
+  records from DNS. (#93)
+
+### Changed
+
+- The public wall looks for new posts every minute while it is on screen,
+  and when you come back to the window. (#94)
+
+### Fixed
+
+- A prekey used while a refresh was running could be put back in DNS. It
+  is now taken back out. (dnsmesh-rs#60)
+
 ## [0.1.0-alpha.24] - 2026-12-24
 
 ### Changed
