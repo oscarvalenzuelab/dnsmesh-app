@@ -15,7 +15,10 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
-## [0.1.0-alpha.25] - 2026-12-24
+## [0.1.0-alpha.26] - 2026-12-24
+
+The alpha.25 build failed on every platform and was never published. This
+release has the same changes.
 
 ### Added
 
@@ -35,6 +38,8 @@ breaking wire-format changes there will be reflected here.
 
 - A prekey used while a refresh was running could be put back in DNS. It
   is now taken back out. (dnsmesh-rs#60)
+- The release build failed because two Tauri packages were on different
+  versions. (#106)
 
 ## [0.1.0-alpha.24] - 2026-12-24
 
