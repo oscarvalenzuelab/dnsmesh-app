@@ -28,3 +28,8 @@ test("the publish block saved after register_tsig carries the node endpoint", ()
 test("an empty zone falls back to the identity domain", () => {
   assert.equal(registeredPublish({ ...registered, dns_zone: "" }, "fallback.test").zone, "fallback.test");
 });
+
+test("the saved publish block carries the key's expiry, or none when the node gave none", () => {
+  assert.equal(registeredPublish({ ...registered, expires_at: 1_900_000_000 }, "f.test").tsig_expires_at, 1_900_000_000);
+  assert.equal(registeredPublish(registered, "f.test").tsig_expires_at, null);
+});

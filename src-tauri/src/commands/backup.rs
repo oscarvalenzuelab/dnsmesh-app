@@ -652,6 +652,7 @@ mod tests {
                     tsig_algorithm: "hmac-sha256".into(),
                     tsig_secret_path: dir.join(TSIG_FILE),
                     endpoint: None,
+                    tsig_expires_at: None,
                 }),
                 kdf_salt_base64: None,
                 verifier_spk_hex: None,

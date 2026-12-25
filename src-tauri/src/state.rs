@@ -204,6 +204,12 @@ pub struct PublishConfig {
     /// entered by hand; the wall then falls back to `https://<zone>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+    /// When the node stops accepting this login key, in Unix seconds, as
+    /// `register_tsig` reported it. `None` when the node gave no expiry, or
+    /// for configs written before it was kept: then the app cannot warn
+    /// ahead of time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tsig_expires_at: Option<i64>,
 }
 
 fn default_tsig_algorithm() -> String {
@@ -498,6 +504,26 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    /// The key's expiry is kept when known, and a config written before
+    /// it was kept loads with the expiry unknown rather than failing.
+    #[test]
+    fn publish_config_keeps_the_key_expiry() {
+        let yaml = "zone: dmp.example.com\nserver: 192.0.2.1:53\ntsig_key_name: k\n\
+                    tsig_secret_path: tsig.key\n";
+        let old: PublishConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(old.tsig_expires_at, None);
+        assert!(
+            !serde_yaml::to_string(&old)
+                .unwrap()
+                .contains("tsig_expires_at")
+        );
+        let mut cfg = old;
+        cfg.tsig_expires_at = Some(1_900_000_000);
+        let back: PublishConfig =
+            serde_yaml::from_str(&serde_yaml::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.tsig_expires_at, Some(1_900_000_000));
+    }
+
     #[test]
     fn old_publish_config_without_endpoint_loads() {
         let json = r#"{"zone":"dmp.example.com","server":"192.0.2.1:53",
@@ -595,6 +621,7 @@ mod tests {
                 tsig_algorithm: "hmac-sha256".into(),
                 tsig_secret_path: PathBuf::from("tsig.key"),
                 endpoint: Some("https://node.example.com".into()),
+                tsig_expires_at: None,
             }),
             kdf_salt_base64: None,
             verifier_spk_hex: Some("ab".repeat(32)),
@@ -654,6 +681,7 @@ mod tests {
             tsig_algorithm: "hmac-sha256".into(),
             tsig_secret_path: PathBuf::from("tsig.key"),
             endpoint: None,
+            tsig_expires_at: None,
         };
         let (w, configured) =
             build_writer(Some(&publish), None, Arc::new(AtomicBool::new(false))).unwrap();

@@ -134,6 +134,22 @@ impl From<dnsmesh_client::ClientError> for CommandError {
                     json!({ "path": path }),
                 )
             }
+            // No signature at all: something on the network answered in the
+            // node's place. Say what to try there; the key is not the cause.
+            CE::Net(dnsmesh_net::NetError::UpdateUnsigned {
+                name,
+                server,
+                detail,
+            }) => Self::with_details(
+                "update_unsigned",
+                format!(
+                    "The answer from {server} was not signed, and DMP nodes sign every answer. \
+                     Something on your network, such as your router or internet provider, is \
+                     most likely answering DNS in the node's place. Try again over a VPN or \
+                     another network. (What came back: {detail})"
+                ),
+                json!({ "server": server, "name": name }),
+            ),
             CE::Net(_) | CE::Storage(_) => Self::new("io", message),
             CE::Crypto(_)
             | CE::Wall(_)
@@ -172,3 +188,50 @@ impl From<dnsmesh_net::NetError> for CommandError {
 
 /// Convenience alias used by every command.
 pub type CommandResult<T> = Result<T, CommandError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dnsmesh_client::ClientError;
+    use dnsmesh_net::NetError;
+
+    /// The detail hickory gives for a reply with no TSIG record, as a real
+    /// middlebox reply produced it.
+    const UNSIGNED: &str = "UDP: unusable reply: protocol error: proto error: missing tsig \
+                            from response that must be authenticated; TCP: no response after 5s";
+
+    /// An unsigned answer points at the network, so the message says what
+    /// to try there, keeps the server's own words, and does not tell the
+    /// user to renew a key that is fine.
+    #[test]
+    fn an_unsigned_answer_points_at_the_network() {
+        let err = CommandError::from(ClientError::Net(NetError::UpdateUnsigned {
+            name: "id-x.dmp.example.com".into(),
+            server: "192.0.2.1:53".into(),
+            detail: UNSIGNED.into(),
+        }));
+        assert_eq!(err.kind, "update_unsigned");
+        assert!(err.message.contains("VPN"), "{}", err.message);
+        assert!(err.message.contains("192.0.2.1:53"), "{}", err.message);
+        assert!(err.message.contains("missing tsig"), "{}", err.message);
+        assert!(
+            !err.message.to_lowercase().contains("renew"),
+            "{}",
+            err.message
+        );
+        let details = err.details.expect("details");
+        assert_eq!(details["server"], "192.0.2.1:53");
+        assert_eq!(details["name"], "id-x.dmp.example.com");
+    }
+
+    /// Other network failures keep their kind.
+    #[test]
+    fn other_network_failures_stay_io() {
+        let err = CommandError::from(ClientError::Net(NetError::UpdateUnauthorized {
+            name: "id-x.dmp.example.com".into(),
+            server: "192.0.2.1:53".into(),
+            detail: "unusable reply over UDP: hmac validation failure".into(),
+        }));
+        assert_eq!(err.kind, "io");
+    }
+}

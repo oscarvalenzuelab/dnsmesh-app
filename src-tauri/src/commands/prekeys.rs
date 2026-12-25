@@ -73,7 +73,7 @@ pub(crate) async fn refresh_if_due(
                 NetError::UpdateUnauthorized { .. } | NetError::NotInUseHere { .. },
             )) => AutoRefreshResult::NotInUse,
             Err(e) => AutoRefreshResult::Failed {
-                reason: e.to_string(),
+                reason: CommandError::from(e).message,
             },
         },
     }
@@ -283,6 +283,55 @@ mod tests {
 
         assert_eq!(outcome, AutoRefreshResult::NotInUse);
         assert_eq!(advertised(&store, &in_use).await, Vec::<u64>::new());
+    }
+
+    /// Answers every write the way a router that answers DNS itself does:
+    /// with no signature.
+    struct Middlebox;
+
+    #[async_trait]
+    impl DnsRecordWriter for Middlebox {
+        async fn publish_txt_record(&self, name: &str, _: &str, _: u32) -> Result<bool, NetError> {
+            Err(NetError::UpdateUnsigned {
+                name: name.into(),
+                server: "192.0.2.1:53".into(),
+                detail: "UDP: missing tsig; TCP: missing tsig".into(),
+            })
+        }
+        async fn delete_txt_record(&self, name: &str, _: Option<&str>) -> Result<bool, NetError> {
+            self.publish_txt_record(name, "", 0).await
+        }
+    }
+
+    /// An unsigned answer is a network problem: the refresh fails with a
+    /// reason that says what to try, and this computer stays the one in use.
+    #[tokio::test]
+    async fn an_unsigned_answer_fails_without_giving_up_the_account() {
+        let store = Arc::new(InMemoryDnsStore::new());
+        // Alice's identity is already in DNS; only the writes from here on
+        // meet the middlebox.
+        alice(&store, true).await;
+        let gate = Arc::new(AtomicBool::new(true));
+        let writer: Arc<dyn DnsRecordWriter> =
+            Arc::new(GatedWriter::new(Arc::new(Middlebox), Arc::clone(&gate)));
+        let client = DmpClient::new(DmpClientConfig {
+            username: USER.into(),
+            passphrase: "passphrase-for-alice".into(),
+            domain: ZONE.into(),
+            kdf_salt: Some(b"alice-salt-0123456789".to_vec()),
+            db_path: None,
+            writer,
+            reader: store.clone(),
+            rotation_chain_enabled: false,
+        })
+        .await
+        .unwrap();
+
+        match run(&client, store.as_ref(), now()).await {
+            AutoRefreshResult::Failed { reason } => assert!(reason.contains("VPN"), "{reason}"),
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert!(gate.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     struct Unreachable;

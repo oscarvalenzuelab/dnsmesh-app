@@ -1,24 +1,38 @@
 <script lang="ts">
   // Shown when another computer is in use for the active account, or every
-  // computer was signed out. This computer writes nothing until the user
-  // presses "Use it here", which registers a fresh login key here; from
-  // then on new messages reach this computer and the other one stops.
-  // Messages already delivered to the other computer stay there.
+  // computer was signed out, or this computer's login key is about to run
+  // out or has. This computer writes nothing while another one is in use.
+  // Both buttons register a fresh login key here ("Use it here" and "Renew
+  // key" are the same call); from then on new messages reach this computer
+  // and any other one stops. Messages already delivered elsewhere stay there.
   import { onMount } from "svelte";
   import { api, errorText } from "$lib/api";
+  import { accountBanner } from "$lib/accountBanner";
   import {
     activeIdentity,
     inUseHere,
+    keyExpiresAt,
     refreshActiveIdentity,
     refreshHandover,
   } from "$lib/stores/identity";
 
   // A write refused anywhere in the app turns the host's flag off; this
   // picks that up without waiting for the next unlock. Local call only.
+  // The clock moves the key warning between checks.
+  let now = $state(Math.floor(Date.now() / 1000));
   onMount(() => {
-    const tick = setInterval(() => void refreshHandover(), 60_000);
+    const tick = setInterval(() => {
+      now = Math.floor(Date.now() / 1000);
+      void refreshHandover();
+    }, 60_000);
     return () => clearInterval(tick);
   });
+
+  let banner = $derived(
+    $activeIdentity
+      ? accountBanner({ inUseHere: $inUseHere, keyExpiresAt: $keyExpiresAt, now })
+      : null,
+  );
 
   let passphrase = $state("");
   let busy = $state(false);
@@ -31,7 +45,7 @@
     failure = "";
   });
 
-  async function useItHere() {
+  async function useItHere(button: string) {
     if (!passphrase) {
       failure = "Enter your passphrase first.";
       return;
@@ -48,7 +62,7 @@
     } catch (err) {
       // Cleared either way: it is the identity passphrase.
       passphrase = "";
-      failure = `Use it here failed: ${errorText(err)}`;
+      failure = `${button} failed: ${errorText(err)}`;
       void refreshHandover();
     } finally {
       busy = false;
@@ -56,20 +70,18 @@
   }
 </script>
 
-{#if $activeIdentity && !$inUseHere}
-  <div class="handover" role="status">
+{#if banner}
+  {@const b = banner}
+  <div class="handover {b.tone}" role="status">
     <div class="text">
-      <strong>Your account is in use on another computer</strong>
-      <span
-        >Or every computer was signed out. New messages go to the computer in use, not this
-        one. Enter your passphrase to use it on this computer.</span
-      >
+      <strong>{b.title}</strong>
+      <span>{b.text}</span>
     </div>
     <form
       class="actions"
       onsubmit={(e) => {
         e.preventDefault();
-        void useItHere();
+        void useItHere(b.button);
       }}
     >
       <input
@@ -79,9 +91,10 @@
         bind:value={passphrase}
         disabled={busy}
       />
-      <button type="submit" class="primary" disabled={busy}>
-        {busy ? "Working…" : "Use it here"}
+      <button type="submit" class="primary" disabled={busy} aria-busy={busy}>
+        {b.button}
       </button>
+      {#if busy}<span class="working">Working…</span>{/if}
     </form>
     {#if failure}<p class="error">{failure}</p>{/if}
   </div>
@@ -100,6 +113,9 @@
     border-left: 4px solid var(--warn);
     border-radius: var(--radius-md);
     color: var(--text);
+  }
+  .handover.alarm {
+    border-left-color: var(--danger);
   }
   .text {
     display: flex;

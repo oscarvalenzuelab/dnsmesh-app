@@ -91,15 +91,7 @@ pub async fn take_over_here(
         &state,
         &username,
         storage_key.as_ref(),
-        PublishConfigInput {
-            zone: registered.dns_zone,
-            server: format!("{}:53", registered.dns_server),
-            tsig_key_name: registered.key_name,
-            tsig_algorithm: registered.algorithm,
-            tsig_secret_path: String::new(),
-            tsig_secret_base64: Some(registered.secret_base64),
-            endpoint: Some(registered.endpoint),
-        },
+        registered_input(registered),
     )?;
     cfg.publish = Some(publish);
     cfg.not_in_use_here = true;
@@ -153,6 +145,20 @@ fn saved_endpoint(cfg: &crate::state::IdentityConfig) -> CommandResult<String> {
 
 /// Refuse a key minted for a zone other than the account's own: every
 /// write would go to a zone the key cannot change.
+/// The publish block to save for a key the node just registered.
+fn registered_input(registered: RegisteredTsig) -> PublishConfigInput {
+    PublishConfigInput {
+        zone: registered.dns_zone,
+        server: format!("{}:53", registered.dns_server),
+        tsig_key_name: registered.key_name,
+        tsig_algorithm: registered.algorithm,
+        tsig_secret_path: String::new(),
+        tsig_secret_base64: Some(registered.secret_base64),
+        endpoint: Some(registered.endpoint),
+        tsig_expires_at: registered.expires_at,
+    }
+}
+
 fn check_zone(registered: &RegisteredTsig, domain: &str) -> CommandResult<()> {
     if registered.dns_zone == domain {
         return Ok(());
@@ -381,6 +387,7 @@ mod tests {
             tsig_algorithm: "hmac-sha256".into(),
             tsig_secret_path: state.identity_dir(USER).join("tsig.key"),
             endpoint: endpoint.map(str::to_string),
+            tsig_expires_at: None,
         }
     }
 
@@ -569,6 +576,7 @@ mod tests {
                     tsig_secret_path: String::new(),
                     tsig_secret_base64: Some("c2VjcmV0".into()),
                     endpoint: Some("https://node.example".into()),
+                    tsig_expires_at: None,
                 }),
                 resolvers: None,
                 claim_via: None,
@@ -589,6 +597,126 @@ mod tests {
         assert!(
             now.is_disjoint(&old),
             "a prekey from before was published again"
+        );
+    }
+
+    /// "Use it here" saves the expiry the node gave the new key.
+    #[test]
+    fn a_registered_key_brings_its_expiry() {
+        let input = registered_input(RegisteredTsig {
+            key_name: "k".into(),
+            algorithm: "hmac-sha256".into(),
+            secret_base64: "c2VjcmV0".into(),
+            dns_zone: DOMAIN.into(),
+            dns_server: "192.0.2.1".into(),
+            expires_at: Some(1_900_000_000),
+            endpoint: "https://node.example".into(),
+        });
+        assert_eq!(input.tsig_expires_at, Some(1_900_000_000));
+        assert_eq!(input.server, "192.0.2.1:53");
+    }
+
+    /// A freshly minted key is saved with its own expiry. (What a later
+    /// save keeps is `carry_over`'s test in identity.rs.)
+    #[tokio::test]
+    async fn the_saved_expiry_follows_the_key() {
+        use crate::commands::identity::{UpdatePublishArgs, update_publish_config};
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, _in_use, _old) =
+            copied_computer(writer(&store), Some("https://node.example")).await;
+        let state = app.state::<AppState>();
+        let save = |secret: Option<&str>, path: String, expires: Option<i64>| UpdatePublishArgs {
+            username: USER.into(),
+            publish: Some(PublishConfigInput {
+                zone: DOMAIN.into(),
+                server: "192.0.2.1:53".into(),
+                tsig_key_name: "key2".into(),
+                tsig_algorithm: "hmac-sha256".into(),
+                tsig_secret_path: path,
+                tsig_secret_base64: secret.map(str::to_string),
+                endpoint: None,
+                tsig_expires_at: expires,
+            }),
+            resolvers: None,
+            claim_via: None,
+        };
+        let expiry = |state: &AppState| {
+            state
+                .load_identity_config(USER)
+                .unwrap()
+                .publish
+                .unwrap()
+                .tsig_expires_at
+        };
+
+        update_publish_config(
+            save(Some("c2VjcmV0"), String::new(), Some(1_900_000_000)),
+            app.state(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(expiry(&state), Some(1_900_000_000));
+    }
+
+    /// A save of the key already saved, without a fresh secret, keeps the
+    /// saved expiry through the real save path, whatever expiry it sends.
+    #[tokio::test]
+    async fn a_resave_of_the_same_key_keeps_its_saved_expiry() {
+        use crate::commands::identity::{UpdatePublishArgs, update_publish_config};
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, _in_use, _old) =
+            copied_computer(writer(&store), Some("https://node.example")).await;
+        let state = app.state::<AppState>();
+        let mut cfg = state.load_identity_config(USER).unwrap();
+        let saved = cfg.publish.as_mut().unwrap();
+        saved.tsig_expires_at = Some(1_900_000_000);
+        let path = saved.tsig_secret_path.display().to_string();
+        state.save_identity_config(USER, &cfg).unwrap();
+
+        update_publish_config(
+            UpdatePublishArgs {
+                username: USER.into(),
+                publish: Some(PublishConfigInput {
+                    zone: DOMAIN.into(),
+                    server: "192.0.2.1:53".into(),
+                    tsig_key_name: "key1".into(),
+                    tsig_algorithm: "hmac-sha256".into(),
+                    tsig_secret_path: path,
+                    tsig_secret_base64: None,
+                    endpoint: None,
+                    tsig_expires_at: Some(1_800_000_000),
+                }),
+                resolvers: None,
+                claim_via: None,
+            },
+            app.state(),
+        )
+        .await
+        .unwrap();
+        let after = state.load_identity_config(USER).unwrap().publish.unwrap();
+        assert_eq!(after.tsig_expires_at, Some(1_900_000_000));
+    }
+
+    /// The banner's check reports the saved key's expiry for the unlocked
+    /// identity, read from disk so a renewal shows at once.
+    #[tokio::test]
+    async fn status_reports_the_saved_key_expiry() {
+        use crate::commands::identity::handover_status;
+        let store = Arc::new(InMemoryDnsStore::new());
+        let (app, _in_use, _old) =
+            copied_computer(writer(&store), Some("https://node.example")).await;
+        let state = app.state::<AppState>();
+        assert_eq!(
+            handover_status(app.state()).await.unwrap().key_expires_at,
+            None
+        );
+
+        let mut cfg = state.load_identity_config(USER).unwrap();
+        cfg.publish.as_mut().unwrap().tsig_expires_at = Some(1_900_000_000);
+        state.save_identity_config(USER, &cfg).unwrap();
+        assert_eq!(
+            handover_status(app.state()).await.unwrap().key_expires_at,
+            Some(1_900_000_000)
         );
     }
 
@@ -753,6 +881,7 @@ mod tests {
                     tsig_secret_path: path.display().to_string(),
                     tsig_secret_base64: None,
                     endpoint: Some("https://node.example".into()),
+                    tsig_expires_at: None,
                 }),
                 resolvers: None,
                 claim_via: None,
