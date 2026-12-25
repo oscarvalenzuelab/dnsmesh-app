@@ -8,6 +8,7 @@
 
 pub mod backup;
 pub mod contacts;
+pub mod delete;
 pub mod groups;
 pub mod handover;
 pub mod identity;

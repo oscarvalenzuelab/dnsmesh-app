@@ -71,6 +71,8 @@ pub fn run() {
             commands::identity::list_identities,
             commands::identity::switch_identity,
             commands::identity::lock_identity,
+            commands::delete::delete_identity,
+            commands::delete::unpublish_active_identity,
             commands::identity::get_identity_config,
             commands::identity::update_publish_config,
             commands::identity::is_identity_published,

@@ -1201,6 +1201,22 @@ pub async fn switch_identity(
     .await
 }
 
+/// Create or unlock `username` in `state` with a fixed passphrase.
+#[cfg(test)]
+pub(crate) async fn unlock_for_test(state: &AppState, username: &str, domain: &str) {
+    unlock(
+        InitOrUnlockArgs {
+            username: username.into(),
+            passphrase: "correct horse battery staple".into(),
+            domain: Some(domain.into()),
+            confirm_pin_verifier: false,
+        },
+        state,
+    )
+    .await
+    .unwrap();
+}
+
 /// Helper for tests: construct a temporary [`AppState`] backed by a
 /// fresh tempdir.
 #[cfg(test)]

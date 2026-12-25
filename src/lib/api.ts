@@ -215,6 +215,13 @@ export const api = {
       },
     }),
   lockIdentity: (): Promise<void> => invoke("lock_identity"),
+  // Deletes an identity from this computer. Locks it first if it is open.
+  deleteIdentity: (username: string): Promise<void> =>
+    invoke("delete_identity", { args: { username } }),
+  // Removes the open identity's own records from DNS. Messages others
+  // left at its names stay.
+  unpublishActiveIdentity: (): Promise<UnpublishResult> =>
+    invoke("unpublish_active_identity"),
   getIdentityConfig: (username: string): Promise<IdentityConfigView> =>
     invoke("get_identity_config", { username }),
   updatePublishConfig: (args: UpdatePublishArgs): Promise<IdentityConfigView> =>
@@ -672,6 +679,14 @@ export type TakeOverResult = {
   prekeys_published: number;
   prekeys_retired: number;
 };
+
+/// What removing the open identity's records from DNS did.
+export interface UnpublishResult {
+  /** Names whose records of this identity are gone. */
+  removed: string[];
+  /** Names where a record of this identity may still be published. */
+  left: string[];
+}
 
 // --- Import / backup -----------------------------------------------------
 
