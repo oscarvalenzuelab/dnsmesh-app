@@ -43,11 +43,16 @@ export function clearIdentityHealth(): void {
 /** Ask the host whether this computer is the one in use. Local only, no
  * network, so it is cheap to call often. A failed call leaves the last
  * answer in place rather than guessing either way. */
+// Each check is numbered so an answer that arrives after a newer check
+// started (a renewal, or a switch away and back) is dropped.
+let handoverCheck = 0;
+
 export async function refreshHandover(): Promise<void> {
   const who = get(activeIdentity)?.username;
+  const mine = ++handoverCheck;
   try {
     const status = await api.handoverStatus();
-    if (get(activeIdentity)?.username !== who) return;
+    if (mine !== handoverCheck || get(activeIdentity)?.username !== who) return;
     inUseHere.set(status.in_use_here);
     keyExpiresAt.set(status.key_expires_at ?? null);
   } catch (err) {

@@ -91,9 +91,10 @@
         bind:value={passphrase}
         disabled={busy}
       />
-      <button type="submit" class="primary" disabled={busy}>
-        {busy ? `${b.button}…` : b.button}
+      <button type="submit" class="primary" disabled={busy} aria-busy={busy}>
+        {b.button}
       </button>
+      {#if busy}<span class="working">Working…</span>{/if}
     </form>
     {#if failure}<p class="error">{failure}</p>{/if}
   </div>

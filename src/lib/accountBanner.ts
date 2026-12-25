@@ -34,8 +34,8 @@ export function accountBanner({ inUseHere, keyExpiresAt, now }: BannerInput): Ac
       tone: "alarm",
       title: "Your publishing key has run out",
       text:
-        `The node stopped accepting it ${describeDuration(now - keyExpiresAt)} ago, so nothing ` +
-        `you publish reaches people. Enter your passphrase and press ${RENEW} to get a new one. ` +
+        `Its end date passed ${describeDuration(now - keyExpiresAt)} ago, so the node no longer ` +
+        `accepts it and nothing you publish reaches people. Enter your passphrase and press ${RENEW} to get a new one. ` +
         `This also makes this computer the one in use, and any other computer stops publishing.`,
       button: RENEW,
     };

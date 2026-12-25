@@ -85,3 +85,24 @@ test("a handover answer for an identity that is no longer open is dropped", asyn
   assert.equal(get(activeIdentity).username, "bob");
   assert.equal(get(keyExpiresAt), NOW + 9 * DAY, "alice's answer must not replace bob's");
 });
+
+test("an older handover answer that arrives after a newer one is dropped", async () => {
+  activeIdentity.set({ username: "alice", name: "alice", domain: "mesh.example" });
+  let releaseOld;
+  const oldAnswer = new Promise((r) => (releaseOld = r));
+  let calls = 0;
+  api.handoverStatus = async () => {
+    calls += 1;
+    if (calls === 1) {
+      await oldAnswer;
+      return { in_use_here: false, key_expires_at: NOW - DAY };
+    }
+    return { in_use_here: true, key_expires_at: NOW + 80 * DAY };
+  };
+  const first = refreshHandover();
+  await refreshHandover();
+  releaseOld();
+  await first;
+  assert.equal(calls, 2);
+  assert.equal(get(keyExpiresAt), NOW + 80 * DAY, "the renewed key's expiry stays");
+});
