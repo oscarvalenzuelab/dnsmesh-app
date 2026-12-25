@@ -15,6 +15,21 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.27] - 2026-12-25
+
+### Added
+
+- A warning two weeks before your publishing key runs out, with a Renew
+  key button. Once it has run out the banner turns red. Renewing makes
+  this computer the one in use. (#108)
+
+### Fixed
+
+- When a router or internet provider answered DNS without a signature,
+  the app said the account was in use on another computer. It now says to
+  try a VPN or another network, and stays the computer in use.
+  (dnsmesh-rs#68, #108)
+
 ## [0.1.0-alpha.26] - 2026-12-24
 
 The alpha.25 build failed on every platform and was never published. This
