@@ -116,11 +116,25 @@ function setIfChanged<T>(store: { set: (v: T) => void }, now: T, value: T): void
   if (JSON.stringify(now) !== JSON.stringify(value)) store.set(value);
 }
 
-/// Look for new posts on a wall that already loaded, without disturbing what
-/// is on screen: nothing changes when nothing is new, and a failure leaves
-/// the wall as it is to be tried again next time.
-export async function refreshWall(): Promise<void> {
-  if (!get(wallLoaded)) return;
+let refreshing: Promise<void> | null = null;
+
+/// Look again at a wall the node has already answered about, without
+/// disturbing what is on screen: nothing changes when nothing is new, and a
+/// failure leaves the wall as it is to be tried again next time. A refresh
+/// still on its way is waited for rather than overtaken, so a slow node
+/// still gets its answers shown.
+export function refreshWall(): Promise<void> {
+  if (get(wallPolicy) === null) return Promise.resolve();
+  if (!refreshing) {
+    const run = lookAgain().finally(() => {
+      if (refreshing === run) refreshing = null;
+    });
+    refreshing = run;
+  }
+  return refreshing;
+}
+
+async function lookAgain(): Promise<void> {
   const start = session;
   const load = ++loads;
   try {
@@ -226,6 +240,9 @@ export async function contactFor(author: string): Promise<string | null> {
 
 export function clearWall(): void {
   session += 1;
+  // A refresh on its way belongs to the identity before; the next one must
+  // not wait for it.
+  refreshing = null;
   wallFeed.set([]);
   wallPolicy.set(null);
   wallError.set(null);

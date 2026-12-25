@@ -57,7 +57,8 @@
   });
 
   // Look for new posts once a minute while the wall is on screen, and as
-  // soon as the window is shown again. Opening the wall loads it anyway.
+  // soon as the window is shown or brought to the front again. Opening the
+  // wall loads it anyway.
   const WALL_REFRESH_MS = 60_000;
   onMount(() => {
     const refreshIfShown = () => {
@@ -65,9 +66,11 @@
     };
     const handle = setInterval(refreshIfShown, WALL_REFRESH_MS);
     document.addEventListener("visibilitychange", refreshIfShown);
+    window.addEventListener("focus", refreshIfShown);
     return () => {
       clearInterval(handle);
       document.removeEventListener("visibilitychange", refreshIfShown);
+      window.removeEventListener("focus", refreshIfShown);
     };
   });
 
@@ -91,17 +94,21 @@
     if (parent.scrollTop <= 0) return;
     const parentTop =
       parent === document.scrollingElement ? 0 : parent.getBoundingClientRect().top;
-    const anchor = Array.from(list.children).find(
-      (li) => li.getBoundingClientRect().bottom > parentTop,
-    ) as HTMLElement | undefined;
-    const key = anchor?.dataset.key;
-    if (!anchor || !key) return;
-    const before = anchor.getBoundingClientRect().top;
+    // Every post from the first one in view down, so the first that is
+    // still there after the update can be put back, even if others went.
+    const items = Array.from(list.children) as HTMLElement[];
+    const first = items.findIndex((li) => li.getBoundingClientRect().bottom > parentTop);
+    if (first < 0) return;
+    const marks = items
+      .slice(first)
+      .map((li) => ({ key: li.dataset.key, top: li.getBoundingClientRect().top }));
     void tick().then(() => {
-      const again = Array.from(list.children).find(
-        (li) => (li as HTMLElement).dataset.key === key,
+      const now = new Map(
+        (Array.from(list.children) as HTMLElement[]).map((li) => [li.dataset.key, li]),
       );
-      if (again) parent.scrollTop += again.getBoundingClientRect().top - before;
+      const mark = marks.find((m) => now.has(m.key));
+      const again = mark && now.get(mark.key);
+      if (mark && again) parent.scrollTop += again.getBoundingClientRect().top - mark.top;
     });
   });
 
