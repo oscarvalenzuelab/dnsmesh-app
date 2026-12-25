@@ -1217,6 +1217,23 @@ pub(crate) async fn unlock_for_test(state: &AppState, username: &str, domain: &s
     .unwrap();
 }
 
+/// Unlock an identity already on disk, by key only, with the passphrase
+/// [`unlock_for_test`] uses.
+#[cfg(test)]
+pub(crate) async fn unlock_existing_for_test(state: &AppState, username: &str) {
+    unlock(
+        InitOrUnlockArgs {
+            username: username.into(),
+            passphrase: "correct horse battery staple".into(),
+            domain: None,
+            confirm_pin_verifier: false,
+        },
+        state,
+    )
+    .await
+    .unwrap();
+}
+
 /// Helper for tests: construct a temporary [`AppState`] backed by a
 /// fresh tempdir.
 #[cfg(test)]

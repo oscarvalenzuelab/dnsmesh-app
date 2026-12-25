@@ -19,8 +19,8 @@ const { deleteIdentity, nameConfirmed } = await server.ssrLoadModule("/src/lib/d
 let calls;
 beforeEach(() => {
   calls = [];
-  api.unpublishActiveIdentity = async () => {
-    calls.push("unpublish");
+  api.unpublishActiveIdentity = async (username) => {
+    calls.push(`unpublish ${username}`);
     return { removed: ["id-x.mesh.example"], left: [] };
   };
   api.deleteIdentity = async (username) => {
@@ -41,7 +41,7 @@ beforeEach(() => {
 test("removing from DNS comes first, then the files go", async () => {
   const out = await deleteIdentity({ username: "alice", wasActive: true, removeFromDns: true });
   assert.deepEqual(out, { kind: "deleted" });
-  assert.deepEqual(calls, ["unpublish", "delete alice"]);
+  assert.deepEqual(calls, ["unpublish alice", "delete alice"]);
 });
 
 test("without the DNS step, DNS is not touched", async () => {
@@ -52,32 +52,44 @@ test("without the DNS step, DNS is not touched", async () => {
 
 test("a DNS step that fails keeps the files, and says why", async () => {
   api.unpublishActiveIdentity = async () => {
-    calls.push("unpublish");
+    calls.push("unpublish alice");
     throw { kind: "network", message: "node did not answer" };
   };
   const out = await deleteIdentity({ username: "alice", wasActive: true, removeFromDns: true });
   assert.deepEqual(out, { kind: "dns_failed", message: "node did not answer" });
-  assert.deepEqual(calls, ["unpublish"]);
+  assert.deepEqual(calls, ["unpublish alice"]);
   assert.equal(get(inbox).length, 1, "nothing cleared yet");
 });
 
 test("records left behind in DNS keep the files, and name what is left", async () => {
   api.unpublishActiveIdentity = async () => {
-    calls.push("unpublish");
+    calls.push("unpublish alice");
     return { removed: ["id-x.mesh.example"], left: ["prekeys.id-x.mesh.example"] };
   };
   const out = await deleteIdentity({ username: "alice", wasActive: true, removeFromDns: true });
   assert.deepEqual(out, { kind: "dns_partial", left: ["prekeys.id-x.mesh.example"] });
-  assert.deepEqual(calls, ["unpublish"]);
+  assert.deepEqual(calls, ["unpublish alice"]);
 });
 
 test("a local delete that fails says why", async () => {
   api.deleteIdentity = async () => {
     throw { kind: "io", message: "removing /x: permission denied" };
   };
+  api.getIdentityInfo = async () => ({ username: "alice", name: "alice", domain: "mesh.example" });
   const out = await deleteIdentity({ username: "alice", wasActive: true, removeFromDns: false });
   assert.deepEqual(out, { kind: "failed", message: "removing /x: permission denied" });
-  assert.equal(get(inbox).length, 1, "the open identity's mail is still shown");
+  assert.equal(get(inbox).length, 1, "still open, so its mail is still shown");
+});
+
+test("a local delete that fails after locking it shows it locked", async () => {
+  api.deleteIdentity = async () => {
+    throw { kind: "io", message: "removing /x: permission denied" };
+  };
+  const out = await deleteIdentity({ username: "alice", wasActive: true, removeFromDns: false });
+  assert.equal(out.kind, "failed");
+  assert.equal(get(activeIdentity), null);
+  assert.deepEqual(get(inbox), []);
+  assert.deepEqual(get(contacts), []);
 });
 
 test("deleting the open identity clears what was on screen for it", async () => {

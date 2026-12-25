@@ -220,8 +220,9 @@ export const api = {
     invoke("delete_identity", { args: { username } }),
   // Removes the open identity's own records from DNS. Messages others
   // left at its names stay.
-  unpublishActiveIdentity: (): Promise<UnpublishResult> =>
-    invoke("unpublish_active_identity"),
+  // Refused unless `username` is still the open identity.
+  unpublishActiveIdentity: (username: string): Promise<UnpublishResult> =>
+    invoke("unpublish_active_identity", { args: { username } }),
   getIdentityConfig: (username: string): Promise<IdentityConfigView> =>
     invoke("get_identity_config", { username }),
   updatePublishConfig: (args: UpdatePublishArgs): Promise<IdentityConfigView> =>

@@ -2,7 +2,8 @@
 // DNS when the user asks for that.
 
 import { api, errorText } from "$lib/api";
-import { refreshActiveIdentity } from "$lib/stores/identity";
+import { get } from "svelte/store";
+import { activeIdentity, refreshActiveIdentity } from "$lib/stores/identity";
 import { clearInbox } from "$lib/stores/inbox";
 import { clearSent } from "$lib/stores/sent";
 import { contacts } from "$lib/stores/contacts";
@@ -36,22 +37,24 @@ export async function deleteIdentity(args: DeleteArgs): Promise<DeleteOutcome> {
       return { kind: "failed", message: "Open this identity first to remove its records from DNS." };
     }
     try {
-      const out = await api.unpublishActiveIdentity();
+      const out = await api.unpublishActiveIdentity(args.username);
       if (out.left.length > 0) return { kind: "dns_partial", left: out.left };
     } catch (err) {
       return { kind: "dns_failed", message: errorText(err) };
     }
   }
+  let outcome: DeleteOutcome = { kind: "deleted" };
   try {
     await api.deleteIdentity(args.username);
   } catch (err) {
-    return { kind: "failed", message: errorText(err) };
+    outcome = { kind: "failed", message: errorText(err) };
   }
-  if (args.wasActive) {
+  // A delete that failed may still have locked it, so ask either way.
+  await refreshActiveIdentity();
+  if (args.wasActive && get(activeIdentity)?.username !== args.username) {
     clearInbox();
     clearSent();
     contacts.set([]);
   }
-  await refreshActiveIdentity();
-  return { kind: "deleted" };
+  return outcome;
 }

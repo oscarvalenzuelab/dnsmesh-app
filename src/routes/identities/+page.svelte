@@ -744,11 +744,10 @@
       } else if (out.kind === "dns_failed") {
         deleteProblem = `Its records could not be removed from DNS: ${out.message}`;
       } else if (out.kind === "dns_partial") {
-        deleteProblem =
-          `Some of its records may still be in DNS: ${out.left.join(", ")}. ` +
-          `They stay there until they expire.`;
+        deleteProblem = `Some of its records may still be in DNS: ${out.left.join(", ")}.`;
       } else {
         deleteError = out.message;
+        await reloadList();
       }
     } finally {
       busy = false;
@@ -1114,7 +1113,8 @@
                     {#if deleteDns}
                       <p class="warn small">
                         People will not find this identity any more. If you
-                        use it on another computer, it stops working there too.
+                        use it on another computer, people cannot reach you
+                        there either, until that computer publishes it again.
                       </p>
                     {/if}
                   {:else}
