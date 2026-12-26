@@ -85,5 +85,9 @@ async fn a_node_nobody_vouches_for_is_refused_before_it_is_contacted() {
     // there means the gate let the call reach the node and nothing earlier
     // stopped it.
     assert_eq!(err.kind, "registration_failed", "{err:?}");
-    assert_eq!(err.details.as_ref().unwrap()["stage"], "challenge", "{err:?}");
+    assert_eq!(
+        err.details.as_ref().unwrap()["stage"],
+        "challenge",
+        "{err:?}"
+    );
 }
