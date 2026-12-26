@@ -3,6 +3,7 @@
 // shapes. All calls are async and may throw a `CommandError`.
 
 import { invoke } from "@tauri-apps/api/core";
+import type { OperatorCheck } from "$lib/operatorTrust";
 
 // --- Error type -----------------------------------------------------------
 
@@ -324,6 +325,8 @@ export const api = {
     invoke("discover_nodes", { zone }),
   registerTsig: (args: RegisterTsigArgs): Promise<RegisteredTsig> =>
     invoke("register_tsig", args as unknown as Record<string, unknown>),
+  checkNodeOperator: (zone: string, endpoint: string): Promise<OperatorCheck> =>
+    invoke("check_node_operator", { zone, endpoint }),
   effectiveResolvers: (): Promise<EffectiveResolvers> =>
     invoke("effective_resolvers"),
   refreshNetwork: (): Promise<EffectiveResolvers> => invoke("refresh_network"),
@@ -618,6 +621,11 @@ export interface RegisterTsigArgs {
   endpoint: string;
   subject: string;
   passphrase: string;
+  /**
+   * The `trust_token` of an operator check the user accepted. Without it,
+   * a node the zone's remembered operator does not vouch for is refused.
+   */
+  trust?: string | null;
 }
 
 // Minted TSIG material from `register_tsig`. The base64 secret is

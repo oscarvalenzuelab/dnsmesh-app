@@ -64,7 +64,7 @@ pub struct OperatorCheck {
     pub offered_spk_hex: Option<String>,
     pub pinned_spk_hex: Option<String>,
     pub pinned_endpoint: Option<String>,
-    /// What the caller passes back as `trust_operator` to go ahead after
+    /// What the caller passes back as `register_tsig`'s `trust` to go ahead after
     /// a person said yes. Empty when no consent is needed.
     pub trust_token: String,
     /// [`needs_consent`], so the screens do not restate the rule.
@@ -263,11 +263,14 @@ mod tests {
         assert_eq!(c.offered_spk_hex.as_deref(), Some(A));
         assert!(!needs_consent(&c));
         assert!(accepted(&c, None));
-        assert_eq!(pin_after_success(&c, 7), Some(OperatorPin {
-            operator_spk_hex: A.into(),
-            endpoint: EP.into(),
-            pinned_at: 7,
-        }));
+        assert_eq!(
+            pin_after_success(&c, 7),
+            Some(OperatorPin {
+                operator_spk_hex: A.into(),
+                endpoint: EP.into(),
+                pinned_at: 7,
+            })
+        );
     }
 
     #[test]
@@ -287,7 +290,10 @@ mod tests {
         assert_eq!(c.pinned_spk_hex.as_deref(), Some(A));
         assert!(needs_consent(&c));
         assert!(!accepted(&c, None));
-        assert!(!accepted(&c, Some("spk:aa")), "the old key's token must not unlock the new one");
+        assert!(
+            !accepted(&c, Some("spk:aa")),
+            "the old key's token must not unlock the new one"
+        );
         assert!(!accepted(&c, Some("")), "an empty token is not consent");
         assert!(accepted(&c, Some(&c.trust_token)));
         assert_eq!(pin_after_success(&c, 9).unwrap().operator_spk_hex, B);
@@ -325,7 +331,11 @@ mod tests {
         assert_eq!(c.status, OperatorStatus::Unverified);
         assert!(!accepted(&c, None));
         assert!(accepted(&c, Some(&c.trust_token)));
-        assert_eq!(pin_after_success(&c, 3), None, "nothing to pin without a key");
+        assert_eq!(
+            pin_after_success(&c, 3),
+            None,
+            "nothing to pin without a key"
+        );
 
         let p = pin(A, EP);
         let c = judge("dmp.dnsmesh.io", EP2, Some(&p), &[]);
@@ -359,9 +369,17 @@ mod tests {
     #[test]
     fn zone_and_endpoint_compare_loosely() {
         assert_eq!(zone_key(" DMP.dnsmesh.IO. "), "dmp.dnsmesh.io");
-        assert_eq!(normalize_endpoint(" https://x.example/ "), "https://x.example");
+        assert_eq!(
+            normalize_endpoint(" https://x.example/ "),
+            "https://x.example"
+        );
         let p = pin(A, EP);
-        let c = judge("DMP.dnsmesh.io.", "https://dmp.dnsmesh.io/", Some(&p), &[cand(EP, A)]);
+        let c = judge(
+            "DMP.dnsmesh.io.",
+            "https://dmp.dnsmesh.io/",
+            Some(&p),
+            &[cand(EP, A)],
+        );
         assert_eq!(c.status, OperatorStatus::Same);
         assert_eq!(c.zone, "dmp.dnsmesh.io");
     }
@@ -369,8 +387,14 @@ mod tests {
     #[test]
     fn only_changed_and_unverified_have_a_sentence() {
         let p = pin(A, EP);
-        assert_eq!(consent_sentence(&judge("z", EP, None, &[cand(EP, A)])), None);
-        assert_eq!(consent_sentence(&judge("z", EP, Some(&p), &[cand(EP, A)])), None);
+        assert_eq!(
+            consent_sentence(&judge("z", EP, None, &[cand(EP, A)])),
+            None
+        );
+        assert_eq!(
+            consent_sentence(&judge("z", EP, Some(&p), &[cand(EP, A)])),
+            None
+        );
         let changed = consent_sentence(&judge("z", EP2, Some(&p), &[cand(EP2, B)])).unwrap();
         assert!(changed.contains(EP2), "{changed}");
         let unverified = consent_sentence(&judge("z", EP2, None, &[])).unwrap();

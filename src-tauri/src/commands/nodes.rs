@@ -681,7 +681,10 @@ fn operator_gate(
 ) -> CommandResult<crate::node_pins::OperatorCheck> {
     use crate::node_pins::{accepted, consent_sentence, judge};
     let pin = store.get(zone).map_err(|e| {
-        CommandError::new("internal", format!("cannot read the saved node operators: {e}"))
+        CommandError::new(
+            "internal",
+            format!("cannot read the saved node operators: {e}"),
+        )
     })?;
     let check = judge(zone, endpoint, pin.as_ref(), candidates);
     if accepted(&check, trust_operator) {
@@ -698,7 +701,11 @@ fn operator_gate(
 
 /// Write the pin a successful sign-up earned. The key is already minted
 /// by now, so a failure here is logged rather than thrown away with it.
-fn record_pin(store: &crate::node_pins::PinStore, check: &crate::node_pins::OperatorCheck, now: i64) {
+fn record_pin(
+    store: &crate::node_pins::PinStore,
+    check: &crate::node_pins::OperatorCheck,
+    now: i64,
+) {
     let Some(pin) = crate::node_pins::pin_after_success(check, now) else {
         return;
     };
@@ -726,10 +733,18 @@ pub async fn check_node_operator(
     }
     let store = crate::node_pins::PinStore::at_root(&state.root);
     let pin = store.get(&zone).map_err(|e| {
-        CommandError::new("internal", format!("cannot read the saved node operators: {e}"))
+        CommandError::new(
+            "internal",
+            format!("cannot read the saved node operators: {e}"),
+        )
     })?;
     let candidates = zone_candidates(&zone).await?;
-    Ok(crate::node_pins::judge(&zone, &endpoint, pin.as_ref(), &candidates))
+    Ok(crate::node_pins::judge(
+        &zone,
+        &endpoint,
+        pin.as_ref(),
+        &candidates,
+    ))
 }
 
 /// Run the TSIG-register challenge / sign / confirm dance against a
@@ -746,7 +761,9 @@ pub async fn register_tsig(
     endpoint: String,
     subject: String,
     passphrase: String,
-    trust_operator: Option<String>,
+    // One word on purpose: the IPC layer maps JS keys to parameter names,
+    // and a single word has only one spelling on both sides.
+    trust: Option<String>,
 ) -> CommandResult<RegisteredTsig> {
     // Checked before the node is contacted at all: signing its challenge
     // and taking a key from it is what the pin is there to stop.
@@ -754,7 +771,7 @@ pub async fn register_tsig(
         .ok_or_else(|| CommandError::new("validation", "subject must look like user@domain"))?;
     let store = crate::node_pins::PinStore::at_root(&state.root);
     let candidates = zone_candidates(&zone).await?;
-    let check = operator_gate(&store, &zone, &endpoint, trust_operator.as_deref(), &candidates)?;
+    let check = operator_gate(&store, &zone, &endpoint, trust.as_deref(), &candidates)?;
     let registered = mint_tsig(&state, endpoint, subject, passphrase).await?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1052,7 +1069,10 @@ mod tests {
 
     #[test]
     fn the_zone_is_the_subjects_domain() {
-        assert_eq!(subject_zone("alice@DMP.dnsmesh.io.").as_deref(), Some("dmp.dnsmesh.io"));
+        assert_eq!(
+            subject_zone("alice@DMP.dnsmesh.io.").as_deref(),
+            Some("dmp.dnsmesh.io")
+        );
         assert_eq!(subject_zone("alice"), None);
         assert_eq!(subject_zone("alice@"), None);
     }
@@ -1061,24 +1081,56 @@ mod tests {
     fn the_gate_lets_a_first_sign_up_through_and_refuses_a_changed_operator() {
         let dir = tempfile::tempdir().unwrap();
         let store = PinStore::at_root(dir.path());
-        let first = operator_gate(&store, "dmp.dnsmesh.io", "https://a.example", None, &[cand("https://a.example", "aa")])
-            .expect("a first sign-up needs no consent");
+        let first = operator_gate(
+            &store,
+            "dmp.dnsmesh.io",
+            "https://a.example",
+            None,
+            &[cand("https://a.example", "aa")],
+        )
+        .expect("a first sign-up needs no consent");
         assert_eq!(first.status, OperatorStatus::New);
         record_pin(&store, &first, 5);
-        assert_eq!(store.get("dmp.dnsmesh.io").unwrap().unwrap().operator_spk_hex, "aa");
+        assert_eq!(
+            store
+                .get("dmp.dnsmesh.io")
+                .unwrap()
+                .unwrap()
+                .operator_spk_hex,
+            "aa"
+        );
 
-        let err = operator_gate(&store, "dmp.dnsmesh.io", "https://b.example", None, &[cand("https://b.example", "bb")])
-            .expect_err("a different key must be refused without consent");
+        let err = operator_gate(
+            &store,
+            "dmp.dnsmesh.io",
+            "https://b.example",
+            None,
+            &[cand("https://b.example", "bb")],
+        )
+        .expect_err("a different key must be refused without consent");
         assert_eq!(err.kind, "operator_untrusted");
         let details = err.details.expect("the check travels with the refusal");
         assert_eq!(details["status"], "changed");
         assert_eq!(details["trust_token"], "spk:bb");
         assert!(err.message.contains("https://b.example"), "{}", err.message);
 
-        let ok = operator_gate(&store, "dmp.dnsmesh.io", "https://b.example", Some("spk:bb"), &[cand("https://b.example", "bb")])
-            .expect("consent lets it through");
+        let ok = operator_gate(
+            &store,
+            "dmp.dnsmesh.io",
+            "https://b.example",
+            Some("spk:bb"),
+            &[cand("https://b.example", "bb")],
+        )
+        .expect("consent lets it through");
         record_pin(&store, &ok, 6);
-        assert_eq!(store.get("dmp.dnsmesh.io").unwrap().unwrap().operator_spk_hex, "bb");
+        assert_eq!(
+            store
+                .get("dmp.dnsmesh.io")
+                .unwrap()
+                .unwrap()
+                .operator_spk_hex,
+            "bb"
+        );
     }
 
     #[test]
@@ -1088,8 +1140,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(crate::node_pins::PINS_FILE), b"nope").unwrap();
         let store = PinStore::at_root(dir.path());
-        let err = operator_gate(&store, "z", "https://a.example", None, &[cand("https://a.example", "aa")])
-            .expect_err("a corrupt store refuses");
+        let err = operator_gate(
+            &store,
+            "z",
+            "https://a.example",
+            None,
+            &[cand("https://a.example", "aa")],
+        )
+        .expect_err("a corrupt store refuses");
         assert_ne!(err.kind, "operator_untrusted");
     }
 
@@ -1098,10 +1156,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = PinStore::at_root(dir.path());
         store
-            .put("z", OperatorPin { operator_spk_hex: "aa".into(), endpoint: "https://a.example".into(), pinned_at: 1 })
+            .put(
+                "z",
+                OperatorPin {
+                    operator_spk_hex: "aa".into(),
+                    endpoint: "https://a.example".into(),
+                    pinned_at: 1,
+                },
+            )
             .unwrap();
-        let check = operator_gate(&store, "z", "https://x.example", Some("endpoint:https://x.example"), &[])
-            .expect("consented");
+        let check = operator_gate(
+            &store,
+            "z",
+            "https://x.example",
+            Some("endpoint:https://x.example"),
+            &[],
+        )
+        .expect("consented");
         assert_eq!(check.status, OperatorStatus::Unverified);
         record_pin(&store, &check, 9);
         assert_eq!(store.get("z").unwrap().unwrap().operator_spk_hex, "aa");
@@ -1125,7 +1196,10 @@ mod tests {
                 seconds_until_stale: 10,
             },
         ];
-        assert_eq!(candidates_from(&nodes), vec![cand("https://a.example", "aa")]);
+        assert_eq!(
+            candidates_from(&nodes),
+            vec![cand("https://a.example", "aa")]
+        );
     }
 
     #[test]
