@@ -17,7 +17,8 @@ use dnsmesh_app_lib::commands::identity::{
     InitOrUnlockArgs, PublishConfigInput, UpdatePublishArgs, init_or_unlock, publish_identity,
     update_publish_config,
 };
-use dnsmesh_app_lib::commands::nodes::{list_known_nodes, register_tsig};
+use dnsmesh_app_lib::commands::nodes::{check_node_operator, list_known_nodes, register_tsig};
+use dnsmesh_app_lib::node_pins::{OperatorStatus, PinStore};
 use dnsmesh_app_lib::state::AppState;
 use tauri::test::MockRuntime;
 use tauri::test::{mock_builder, mock_context, noop_assets};
@@ -87,9 +88,15 @@ async fn desktop_create_register_publish_flow() {
         endpoint.clone(),
         format!("{}@{}", created.username, created.domain),
         passphrase.to_string(),
+        None,
     )
     .await
     .expect("stage 2: TSIG registration");
+    // A first sign-up on a zone remembers who runs it.
+    assert!(
+        PinStore::at_root(dir.path()).get(ZONE).unwrap().is_some(),
+        "the operator key should be pinned after the first sign-up",
+    );
     println!(
         "registered key={} zone={} server={}",
         registered.key_name, registered.dns_zone, registered.dns_server
@@ -167,4 +174,32 @@ async fn desktop_create_register_publish_flow() {
         "identity was reported published but nothing resolves at {expected}",
     );
     println!("verified live in DNS");
+}
+
+/// Every curated node advertising a live endpoint must pass the operator
+/// check on a fresh install with no prompt, or every new user is asked to
+/// trust it. Only reads DNS.
+#[tokio::test]
+#[ignore = "reads the public heartbeat RRsets"]
+async fn curated_nodes_are_new_not_unverified_on_a_fresh_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_root(dir.path());
+    let nodes = list_known_nodes().await.expect("known nodes");
+    let mut checked = 0;
+    for node in nodes.iter().filter(|n| n.source == "curated") {
+        let Some(live) = node.live.as_ref() else {
+            println!("{}: not live, skipped", node.zone);
+            continue;
+        };
+        let check = check_node_operator(app.state(), node.zone.clone(), live.endpoint.clone())
+            .await
+            .expect("operator check");
+        println!("{}: {:?} {}", node.zone, check.status, check.endpoint);
+        assert_eq!(check.status, OperatorStatus::New, "{}", node.zone);
+        checked += 1;
+    }
+    assert!(
+        checked > 0,
+        "no curated node was live, so nothing was checked"
+    );
 }

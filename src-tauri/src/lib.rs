@@ -13,6 +13,7 @@ pub mod archive_crypt;
 pub mod atrest;
 pub mod commands;
 pub mod error;
+pub mod node_pins;
 pub mod state;
 pub mod tsig_secret;
 
@@ -118,6 +119,7 @@ pub fn run() {
             commands::nodes::list_known_nodes,
             commands::nodes::doctor,
             commands::nodes::discover_nodes,
+            commands::nodes::check_node_operator,
             commands::nodes::register_tsig,
             commands::nodes::effective_resolvers,
             commands::nodes::refresh_network,

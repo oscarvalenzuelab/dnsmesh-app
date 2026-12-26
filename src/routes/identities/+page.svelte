@@ -21,6 +21,7 @@
     type RegisteredTsig,
   } from "$lib/api";
   import { registeredPublish } from "$lib/publishConfig";
+  import { promptFromCheck, type OperatorPrompt } from "$lib/operatorTrust";
   import { deleteIdentity, nameConfirmed } from "$lib/deleteIdentity";
 
   let identities = $state<IdentitySummary[]>([]);
@@ -396,7 +397,64 @@
     }
   }
 
-  function continueToDetails() {
+  // Set when the picked node is not vouched for by the operator this app
+  // remembers for the zone. `createTrust` is the token the user accepted.
+  // It is cleared whenever the node is checked again or the user goes back
+  // to the node step, so it only ever names the node they said yes to.
+  let operatorPrompt = $state<OperatorPrompt | null>(null);
+  let createTrust = $state<string>("");
+  let operatorChecking = $state<boolean>(false);
+
+  // Checked before the identity exists: a refusal at the sign-up stage
+  // would leave an identity on disk with no way to publish.
+  async function continueToDetails() {
+    operatorPrompt = null;
+    createTrust = "";
+    if (!selectedNode || !selectedZone) {
+      continueToDetailsChecked();
+      return;
+    }
+    const node = selectedNode;
+    const zone = selectedZone;
+    operatorChecking = true;
+    try {
+      const check = await api.checkNodeOperator(zone, node.endpoint);
+      if (selectedNode?.endpoint !== node.endpoint || selectedZone !== zone) {
+        // The pick changed while we asked; the answer is about another node.
+        return;
+      }
+      const prompt = promptFromCheck(check);
+      if (prompt) {
+        operatorPrompt = prompt;
+        return;
+      }
+    } catch (err) {
+      error =
+        "Could not check who runs this node: " +
+        (isCommandError(err) ? err.message : String(err));
+      return;
+    } finally {
+      operatorChecking = false;
+    }
+    continueToDetailsChecked();
+  }
+
+  // A warning is about the node that was picked when it was raised.
+  $effect(() => {
+    void selectedNode?.endpoint;
+    void selectedZone;
+    operatorPrompt = null;
+  });
+
+  // The user read the operator warning and said yes.
+  function trustAndContinue() {
+    if (!operatorPrompt?.trustToken) return;
+    createTrust = operatorPrompt.trustToken;
+    operatorPrompt = null;
+    continueToDetailsChecked();
+  }
+
+  function continueToDetailsChecked() {
     error = "";
     info = "";
     if (!selectedNode) {
@@ -415,6 +473,8 @@
 
   function backToNode() {
     createStep = "node";
+    createTrust = "";
+    operatorPrompt = null;
     // Keep node/domain selection — user is going back to look, not restart.
     error = "";
     info = "";
@@ -513,6 +573,7 @@
           endpoint: selectedNode.endpoint,
           subject: `${result.name}@${result.domain}`,
           passphrase: formPassphrase,
+          trust: createTrust || null,
         });
         stageRegister = "done";
       } catch (regErr) {
@@ -1601,13 +1662,23 @@
         {/if}
       </details>
 
+      {#if operatorPrompt}
+        <div class="error small" role="alert">
+          <p>{operatorPrompt.message}</p>
+          {#if operatorPrompt.trustToken}
+            <button type="button" onclick={trustAndContinue} disabled={busy}>
+              I trust this node, continue
+            </button>
+          {/if}
+        </div>
+      {/if}
       <div class="actions">
         <button
           class="primary"
           type="submit"
-          disabled={busy || !selectedNode}
+          disabled={busy || operatorChecking || !selectedNode}
         >
-          Continue
+          {operatorChecking ? "Checking node…" : "Continue"}
         </button>
       </div>
     </form>

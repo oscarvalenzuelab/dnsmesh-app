@@ -15,6 +15,7 @@
   import { clearInbox } from "$lib/stores/inbox";
   import SignOutEverywhere from "$lib/components/SignOutEverywhere.svelte";
   import { isRegisteredToPublish, mintedKeyConcern } from "$lib/registrationStatus";
+  import { promptFromError, type OperatorPrompt } from "$lib/operatorTrust";
   import {
     DEFAULT_SENT_TTL_HOURS,
     getSentTtl,
@@ -179,6 +180,11 @@
   let registerBusy = $state<boolean>(false);
   let registerError = $state<string>("");
   let registerSuccess = $state<string>("");
+  // Set when register_tsig refused a node the zone's remembered operator
+  // does not vouch for. `operatorTrust` is the token the user accepted,
+  // sent on the next attempt and dropped after it.
+  let operatorPrompt = $state<OperatorPrompt | null>(null);
+  let operatorTrust = $state<string>("");
 
   // Both halves, because a publish block on disk does not mean the host
   // can publish. The config names a `tsig_secret_path`; if the file is
@@ -241,6 +247,10 @@
   async function registerWithNode() {
     registerError = "";
     registerSuccess = "";
+    operatorPrompt = null;
+    // One attempt per yes: the token is spent whatever happens next.
+    const trust = operatorTrust;
+    operatorTrust = "";
     if (!$activeIdentity) {
       registerError = "Unlock an identity first.";
       return;
@@ -268,6 +278,7 @@
         endpoint: topDiscovered.endpoint,
         subject: `${asked.name}@${asked.domain}`,
         passphrase: registerPassphrase,
+        trust: trust || null,
       });
       // Cleared on every path out of here, abort included: it is the
       // user's identity passphrase and nothing below needs it again.
@@ -368,10 +379,28 @@
         `TSIG key ${result.key_name} is on disk. Unlock again. If this account was imported ` +
         `or signed out here, press Use it here after unlocking to start publishing.`;
     } catch (err) {
-      registerError = isCommandError(err) ? err.message : String(err);
+      const prompt = promptFromError(err);
+      if (prompt && $activeIdentity?.username !== asked.username) {
+        // About the identity the page has since left; showing it here
+        // would ask the user to trust a node for the wrong account.
+        registerError =
+          `Registering ${asked.username} needs your OK about its node. ` +
+          `Open ${asked.username} again to see it.`;
+      } else if (prompt) {
+        operatorPrompt = prompt;
+      } else {
+        registerError = isCommandError(err) ? err.message : String(err);
+      }
     } finally {
       registerBusy = false;
     }
+  }
+
+  // The user read the operator warning and said yes.
+  function trustAndRegister() {
+    if (!operatorPrompt?.trustToken) return;
+    operatorTrust = operatorPrompt.trustToken;
+    void registerWithNode();
   }
 
   // Set on `registerWithNode` success, consumed by `save()`. Cleared on
@@ -592,6 +621,20 @@
         {#if registerError}
           <p class="error small">{registerError}</p>
         {/if}
+        {#if operatorPrompt}
+          <div class="error small" role="alert">
+            <p>{operatorPrompt.message} Nothing was sent to this node.</p>
+            {#if operatorPrompt.trustToken}
+              <button
+                type="button"
+                onclick={trustAndRegister}
+                disabled={registerBusy || busy}
+              >
+                I trust this node, register anyway
+              </button>
+            {/if}
+          </div>
+        {/if}
         {#if alreadyRegistered && !showRegisterForm && !showReregister}
           <p class="small">
             <span class="badge live">REGISTERED</span>
@@ -654,6 +697,8 @@
                 showReregister = false;
                 registerPassphrase = "";
                 registerError = "";
+                operatorPrompt = null;
+                operatorTrust = "";
               }}
               disabled={registerBusy}
             >
