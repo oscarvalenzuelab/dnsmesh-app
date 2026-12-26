@@ -651,6 +651,87 @@ pub struct RegisteredTsig {
     pub endpoint: String,
 }
 
+/// The zone a sign-up is for: the domain half of `user@domain`.
+fn subject_zone(subject: &str) -> Option<String> {
+    let (_, domain) = subject.trim().split_once('@')?;
+    let zone = crate::node_pins::zone_key(domain);
+    (!zone.is_empty()).then_some(zone)
+}
+
+/// Heartbeats that name an operator key, as pin candidates.
+fn candidates_from(nodes: &[DiscoveredNode]) -> Vec<crate::node_pins::Candidate> {
+    nodes
+        .iter()
+        .filter(|n| !n.operator_spk_hex.is_empty())
+        .map(|n| crate::node_pins::Candidate {
+            endpoint: n.endpoint.clone(),
+            operator_spk_hex: n.operator_spk_hex.clone(),
+        })
+        .collect()
+}
+
+/// Refuse a sign-up whose node is not vouched for by the zone's pinned
+/// operator unless a person consented with the check's `trust_token`.
+fn operator_gate(
+    store: &crate::node_pins::PinStore,
+    zone: &str,
+    endpoint: &str,
+    trust_operator: Option<&str>,
+    candidates: &[crate::node_pins::Candidate],
+) -> CommandResult<crate::node_pins::OperatorCheck> {
+    use crate::node_pins::{accepted, consent_sentence, judge};
+    let pin = store.get(zone).map_err(|e| {
+        CommandError::new("internal", format!("cannot read the saved node operators: {e}"))
+    })?;
+    let check = judge(zone, endpoint, pin.as_ref(), candidates);
+    if accepted(&check, trust_operator) {
+        return Ok(check);
+    }
+    let message = consent_sentence(&check)
+        .unwrap_or_else(|| "This node's operator needs your OK first.".to_string());
+    Err(CommandError::with_details(
+        "operator_untrusted",
+        message,
+        serde_json::to_value(&check).unwrap_or(serde_json::Value::Null),
+    ))
+}
+
+/// Write the pin a successful sign-up earned. The key is already minted
+/// by now, so a failure here is logged rather than thrown away with it.
+fn record_pin(store: &crate::node_pins::PinStore, check: &crate::node_pins::OperatorCheck, now: i64) {
+    let Some(pin) = crate::node_pins::pin_after_success(check, now) else {
+        return;
+    };
+    if let Err(e) = store.put(&check.zone, pin) {
+        tracing::warn!(zone = %check.zone, error = %e, "could not save the node operator pin");
+    }
+}
+
+/// The zone's verified heartbeats, as pin candidates.
+async fn zone_candidates(zone: &str) -> CommandResult<Vec<crate::node_pins::Candidate>> {
+    Ok(candidates_from(&discover_nodes_in_zone(zone).await?))
+}
+
+/// How a node compares with the operator remembered for `zone`, for the
+/// sign-up screens to show before they register.
+#[tauri::command]
+pub async fn check_node_operator(
+    state: State<'_, AppState>,
+    zone: String,
+    endpoint: String,
+) -> CommandResult<crate::node_pins::OperatorCheck> {
+    let zone = crate::node_pins::zone_key(&zone);
+    if zone.is_empty() {
+        return Err(CommandError::new("validation", "zone must not be empty"));
+    }
+    let store = crate::node_pins::PinStore::at_root(&state.root);
+    let pin = store.get(&zone).map_err(|e| {
+        CommandError::new("internal", format!("cannot read the saved node operators: {e}"))
+    })?;
+    let candidates = zone_candidates(&zone).await?;
+    Ok(crate::node_pins::judge(&zone, &endpoint, pin.as_ref(), &candidates))
+}
+
 /// Run the TSIG-register challenge / sign / confirm dance against a
 /// multi-tenant DMP node.
 ///
@@ -665,8 +746,21 @@ pub async fn register_tsig(
     endpoint: String,
     subject: String,
     passphrase: String,
+    trust_operator: Option<String>,
 ) -> CommandResult<RegisteredTsig> {
-    mint_tsig(&state, endpoint, subject, passphrase).await
+    // Checked before the node is contacted at all: signing its challenge
+    // and taking a key from it is what the pin is there to stop.
+    let zone = subject_zone(&subject)
+        .ok_or_else(|| CommandError::new("validation", "subject must look like user@domain"))?;
+    let store = crate::node_pins::PinStore::at_root(&state.root);
+    let candidates = zone_candidates(&zone).await?;
+    let check = operator_gate(&store, &zone, &endpoint, trust_operator.as_deref(), &candidates)?;
+    let registered = mint_tsig(&state, endpoint, subject, passphrase).await?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    record_pin(&store, &check, now);
+    Ok(registered)
 }
 
 /// The registration itself, callable from other commands ("Use it here",
@@ -947,6 +1041,92 @@ fn strip_endpoint_to_host(endpoint: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::node_pins::{Candidate, OperatorPin, OperatorStatus, PinStore};
+
+    fn cand(endpoint: &str, spk: &str) -> Candidate {
+        Candidate {
+            endpoint: endpoint.to_string(),
+            operator_spk_hex: spk.to_string(),
+        }
+    }
+
+    #[test]
+    fn the_zone_is_the_subjects_domain() {
+        assert_eq!(subject_zone("alice@DMP.dnsmesh.io.").as_deref(), Some("dmp.dnsmesh.io"));
+        assert_eq!(subject_zone("alice"), None);
+        assert_eq!(subject_zone("alice@"), None);
+    }
+
+    #[test]
+    fn the_gate_lets_a_first_sign_up_through_and_refuses_a_changed_operator() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PinStore::at_root(dir.path());
+        let first = operator_gate(&store, "dmp.dnsmesh.io", "https://a.example", None, &[cand("https://a.example", "aa")])
+            .expect("a first sign-up needs no consent");
+        assert_eq!(first.status, OperatorStatus::New);
+        record_pin(&store, &first, 5);
+        assert_eq!(store.get("dmp.dnsmesh.io").unwrap().unwrap().operator_spk_hex, "aa");
+
+        let err = operator_gate(&store, "dmp.dnsmesh.io", "https://b.example", None, &[cand("https://b.example", "bb")])
+            .expect_err("a different key must be refused without consent");
+        assert_eq!(err.kind, "operator_untrusted");
+        let details = err.details.expect("the check travels with the refusal");
+        assert_eq!(details["status"], "changed");
+        assert_eq!(details["trust_token"], "spk:bb");
+        assert!(err.message.contains("https://b.example"), "{}", err.message);
+
+        let ok = operator_gate(&store, "dmp.dnsmesh.io", "https://b.example", Some("spk:bb"), &[cand("https://b.example", "bb")])
+            .expect("consent lets it through");
+        record_pin(&store, &ok, 6);
+        assert_eq!(store.get("dmp.dnsmesh.io").unwrap().unwrap().operator_spk_hex, "bb");
+    }
+
+    #[test]
+    fn the_gate_refuses_when_the_pins_cannot_be_read() {
+        // Unreadable pins read as "no pins" would turn every changed
+        // operator into a new one.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(crate::node_pins::PINS_FILE), b"nope").unwrap();
+        let store = PinStore::at_root(dir.path());
+        let err = operator_gate(&store, "z", "https://a.example", None, &[cand("https://a.example", "aa")])
+            .expect_err("a corrupt store refuses");
+        assert_ne!(err.kind, "operator_untrusted");
+    }
+
+    #[test]
+    fn an_unverified_sign_up_does_not_replace_an_existing_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PinStore::at_root(dir.path());
+        store
+            .put("z", OperatorPin { operator_spk_hex: "aa".into(), endpoint: "https://a.example".into(), pinned_at: 1 })
+            .unwrap();
+        let check = operator_gate(&store, "z", "https://x.example", Some("endpoint:https://x.example"), &[])
+            .expect("consented");
+        assert_eq!(check.status, OperatorStatus::Unverified);
+        record_pin(&store, &check, 9);
+        assert_eq!(store.get("z").unwrap().unwrap().operator_spk_hex, "aa");
+    }
+
+    #[test]
+    fn candidates_come_from_discovered_nodes_with_a_key() {
+        let nodes = vec![
+            DiscoveredNode {
+                endpoint: "https://a.example".into(),
+                operator_spk_hex: "aa".into(),
+                version: String::new(),
+                claim_provider_zone: String::new(),
+                seconds_until_stale: 10,
+            },
+            DiscoveredNode {
+                endpoint: "https://b.example".into(),
+                operator_spk_hex: String::new(),
+                version: String::new(),
+                claim_provider_zone: String::new(),
+                seconds_until_stale: 10,
+            },
+        ];
+        assert_eq!(candidates_from(&nodes), vec![cand("https://a.example", "aa")]);
+    }
 
     #[test]
     fn rrset_prefix_matches_python_layout() {

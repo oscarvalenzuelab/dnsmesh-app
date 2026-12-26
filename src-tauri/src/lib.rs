@@ -119,6 +119,7 @@ pub fn run() {
             commands::nodes::list_known_nodes,
             commands::nodes::doctor,
             commands::nodes::discover_nodes,
+            commands::nodes::check_node_operator,
             commands::nodes::register_tsig,
             commands::nodes::effective_resolvers,
             commands::nodes::refresh_network,
