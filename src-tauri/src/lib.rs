@@ -13,6 +13,7 @@ pub mod archive_crypt;
 pub mod atrest;
 pub mod commands;
 pub mod error;
+pub mod node_pins;
 pub mod state;
 pub mod tsig_secret;
 
