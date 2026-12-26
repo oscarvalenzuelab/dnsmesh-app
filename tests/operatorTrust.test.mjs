@@ -37,7 +37,14 @@ test("a check that needs no consent is no prompt", () => {
     promptFromCheck({ ...changed, status: "new", needs_consent: false, message: null, trust_token: "" }),
     null,
   );
-  assert.equal(promptFromCheck(null), null);
+});
+
+test("a missing or malformed check is a prompt that cannot be accepted, never a pass", () => {
+  for (const bad of [null, undefined, {}, { ...changed, needs_consent: undefined }, { ...changed, needs_consent: "false" }]) {
+    const p = promptFromCheck(bad);
+    assert.ok(p, `fail open on ${JSON.stringify(bad)}`);
+    assert.equal(p.trustToken, "");
+  }
 });
 
 test("a check claiming consent but carrying no token is still a prompt, never a pass", () => {

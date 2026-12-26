@@ -26,9 +26,19 @@ export interface OperatorPrompt {
 
 const FALLBACK = "This node's operator needs your OK before signing up.";
 
-/** A prompt when the check needs consent, otherwise `null`. */
+const UNREADABLE =
+  "The app could not tell who runs this node, so it will not sign up with it.";
+
+/**
+ * `null` only when the check plainly says no consent is needed. A missing
+ * or malformed answer is a prompt nobody can accept: "could not check"
+ * must never read as "checked and fine".
+ */
 export function promptFromCheck(check: OperatorCheck | null | undefined): OperatorPrompt | null {
-  if (!check || check.needs_consent !== true) return null;
+  if (!check || typeof check.needs_consent !== "boolean") {
+    return { message: UNREADABLE, trustToken: "" };
+  }
+  if (check.needs_consent === false) return null;
   return {
     message: check.message || FALLBACK,
     trustToken: typeof check.trust_token === "string" ? check.trust_token : "",

@@ -45,8 +45,7 @@ pub struct Candidate {
 pub enum OperatorStatus {
     /// No pin for this zone yet, and one key vouches for the endpoint.
     New,
-    /// The pinned key vouches for the endpoint, or the endpoint is the
-    /// pinned one.
+    /// A fresh heartbeat signed by the pinned key names the endpoint.
     Same,
     /// The endpoint is vouched for only by a key other than the pinned one.
     Changed,
@@ -109,15 +108,16 @@ pub fn judge(
             (OperatorStatus::Same, Some(p.operator_spk_hex.clone()))
         }
         Some(_) if keys.len() == 1 => (OperatorStatus::Changed, Some(keys[0].to_string())),
-        Some(p) if keys.is_empty() && normalize_endpoint(&p.endpoint) == endpoint => {
-            (OperatorStatus::Same, Some(p.operator_spk_hex.clone()))
-        }
         None if keys.len() == 1 => (OperatorStatus::New, Some(keys[0].to_string())),
         _ => (OperatorStatus::Unverified, None),
     };
 
     let trust_token = match status {
-        OperatorStatus::Changed => format!("spk:{}", offered.as_deref().unwrap_or_default()),
+        // The key and the address: approving one address must not approve
+        // every other address the same new key claims.
+        OperatorStatus::Changed => {
+            format!("spk:{}@{endpoint}", offered.as_deref().unwrap_or_default())
+        }
         OperatorStatus::Unverified => format!("endpoint:{endpoint}"),
         OperatorStatus::New | OperatorStatus::Same => String::new(),
     };
@@ -220,6 +220,13 @@ impl PinStore {
     }
 
     pub fn put(&self, zone: &str, pin: OperatorPin) -> std::io::Result<()> {
+        // One writer at a time: two sign-ups finishing together would each
+        // load the same map and the second rename would drop the first's
+        // zone, leaving it open to a silent first use again.
+        static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = WRITE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut all = self.load()?;
         all.insert(zone_key(zone), pin);
         let bytes = serde_json::to_vec_pretty(&all).map_err(std::io::Error::other)?;
@@ -294,6 +301,10 @@ mod tests {
             !accepted(&c, Some("spk:aa")),
             "the old key's token must not unlock the new one"
         );
+        assert!(
+            !accepted(&c, Some("spk:bb")),
+            "a token must name the endpoint too"
+        );
         assert!(!accepted(&c, Some("")), "an empty token is not consent");
         assert!(accepted(&c, Some(&c.trust_token)));
         assert_eq!(pin_after_success(&c, 9).unwrap().operator_spk_hex, B);
@@ -317,12 +328,44 @@ mod tests {
     }
 
     #[test]
-    fn the_pinned_endpoint_with_no_heartbeat_is_same() {
-        // A node whose heartbeat lapsed is still the node we pinned.
+    fn the_pinned_endpoint_with_no_heartbeat_is_unverified() {
+        // An address is not proof: whoever holds it now may not be the
+        // operator who held it when it was pinned. Only a fresh heartbeat
+        // signed by the pinned key vouches for it.
         let p = pin(A, EP);
         let c = judge("dmp.dnsmesh.io", "https://dmp.dnsmesh.io/", Some(&p), &[]);
-        assert_eq!(c.status, OperatorStatus::Same);
-        assert_eq!(pin_after_success(&c, 3).unwrap().operator_spk_hex, A);
+        assert_eq!(c.status, OperatorStatus::Unverified);
+        assert_eq!(pin_after_success(&c, 3), None);
+    }
+
+    #[test]
+    fn a_changed_key_token_does_not_unlock_another_endpoint_of_that_key() {
+        let p = pin(A, EP);
+        let both = [cand(EP2, B), cand("https://third.example", B)];
+        let first = judge("z", EP2, Some(&p), &both);
+        let other = judge("z", "https://third.example", Some(&p), &both);
+        assert_eq!(other.status, OperatorStatus::Changed);
+        assert!(!accepted(&other, Some(&first.trust_token)));
+    }
+
+    #[test]
+    fn concurrent_puts_keep_every_zone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    PinStore::at_root(&root)
+                        .put(&format!("z{i}.example"), pin(A, EP))
+                        .unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(PinStore::at_root(&root).load().unwrap().len(), 16);
     }
 
     #[test]

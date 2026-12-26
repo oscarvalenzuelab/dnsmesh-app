@@ -100,10 +100,11 @@ export function mintedKeyConcern(input: MintedKeyCheck): MintedKeyConcern {
   // reason nobody writes the real one.
   //
   // The destination is only as trustworthy as that endpoint, which comes
-  // from the `_dnsmesh-heartbeat` TXT RRset. `register_tsig` checks it
-  // against the operator key remembered for the zone before the node is
-  // contacted (see `node_pins.rs`), so by the time a key is minted the
-  // endpoint has already passed that gate or a person accepted it.
+  // from the `_dnsmesh-heartbeat` TXT RRset. `register_tsig`, the command
+  // this page calls, checks it against the operator key remembered for the
+  // zone before the node is contacted (see `node_pins.rs`). "Use it here"
+  // and "Sign out every computer" re-register with the address already
+  // saved in the publish settings and do not run that check.
   return null;
 }
 

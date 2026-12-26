@@ -81,5 +81,9 @@ async fn a_node_nobody_vouches_for_is_refused_before_it_is_contacted() {
     )
     .await
     .expect_err("the node is not there");
-    assert_ne!(err.kind, "operator_untrusted", "{err:?}");
+    // The challenge request is the first thing sent to a node, so failing
+    // there means the gate let the call reach the node and nothing earlier
+    // stopped it.
+    assert_eq!(err.kind, "registration_failed", "{err:?}");
+    assert_eq!(err.details.as_ref().unwrap()["stage"], "challenge", "{err:?}");
 }

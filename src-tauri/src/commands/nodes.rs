@@ -1111,14 +1111,14 @@ mod tests {
         assert_eq!(err.kind, "operator_untrusted");
         let details = err.details.expect("the check travels with the refusal");
         assert_eq!(details["status"], "changed");
-        assert_eq!(details["trust_token"], "spk:bb");
+        assert_eq!(details["trust_token"], "spk:bb@https://b.example");
         assert!(err.message.contains("https://b.example"), "{}", err.message);
 
         let ok = operator_gate(
             &store,
             "dmp.dnsmesh.io",
             "https://b.example",
-            Some("spk:bb"),
+            Some("spk:bb@https://b.example"),
             &[cand("https://b.example", "bb")],
         )
         .expect("consent lets it through");
