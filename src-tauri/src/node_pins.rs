@@ -67,6 +67,10 @@ pub struct OperatorCheck {
     /// What the caller passes back as `trust_operator` to go ahead after
     /// a person said yes. Empty when no consent is needed.
     pub trust_token: String,
+    /// [`needs_consent`], so the screens do not restate the rule.
+    pub needs_consent: bool,
+    /// [`consent_sentence`], shown as given.
+    pub message: Option<String>,
 }
 
 /// Lower-cased, trimmed, without a trailing dot.
@@ -118,7 +122,7 @@ pub fn judge(
         OperatorStatus::New | OperatorStatus::Same => String::new(),
     };
 
-    OperatorCheck {
+    let mut check = OperatorCheck {
         status,
         zone,
         endpoint,
@@ -126,7 +130,12 @@ pub fn judge(
         pinned_spk_hex: pin.map(|p| p.operator_spk_hex.clone()),
         pinned_endpoint: pin.map(|p| p.endpoint.clone()),
         trust_token,
-    }
+        needs_consent: false,
+        message: None,
+    };
+    check.needs_consent = needs_consent(&check);
+    check.message = consent_sentence(&check);
+    check
 }
 
 /// Whether a person has to say yes before signing up.
@@ -367,6 +376,25 @@ mod tests {
         let unverified = consent_sentence(&judge("z", EP2, None, &[])).unwrap();
         assert!(unverified.contains(EP2), "{unverified}");
         assert_ne!(changed, unverified);
+    }
+
+    #[test]
+    fn the_check_carries_its_own_verdict_and_sentence_for_the_screens() {
+        // The screens show these as given, so the rule lives in one place.
+        let p = pin(A, EP);
+        for c in [
+            judge("z", EP, None, &[cand(EP, A)]),
+            judge("z", EP2, Some(&p), &[cand(EP2, B)]),
+            judge("z", EP2, None, &[]),
+        ] {
+            assert_eq!(c.needs_consent, needs_consent(&c));
+            assert_eq!(c.message, consent_sentence(&c));
+        }
+        let changed = judge("z", EP2, Some(&p), &[cand(EP2, B)]);
+        let json = serde_json::to_value(&changed).unwrap();
+        assert_eq!(json["status"], "changed");
+        assert_eq!(json["needs_consent"], true);
+        assert!(json["message"].as_str().unwrap().contains(EP2));
     }
 
     #[test]
