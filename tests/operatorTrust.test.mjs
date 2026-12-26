@@ -40,7 +40,10 @@ test("a check that needs no consent is no prompt", () => {
 });
 
 test("a missing or malformed check is a prompt that cannot be accepted, never a pass", () => {
-  for (const bad of [null, undefined, {}, { ...changed, needs_consent: undefined }, { ...changed, needs_consent: "false" }]) {
+  for (const bad of [null, undefined, {}, { ...changed, needs_consent: undefined }, { ...changed, needs_consent: "false" },
+    { ...changed, needs_consent: false },
+    { needs_consent: false },
+    { ...changed, status: "bogus", needs_consent: false }]) {
     const p = promptFromCheck(bad);
     assert.ok(p, `fail open on ${JSON.stringify(bad)}`);
     assert.equal(p.trustToken, "");

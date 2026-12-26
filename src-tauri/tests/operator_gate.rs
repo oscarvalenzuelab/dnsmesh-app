@@ -38,7 +38,7 @@ async fn a_node_nobody_vouches_for_is_refused_before_it_is_contacted() {
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(token, format!("endpoint:{ENDPOINT}"));
+    assert_eq!(token, format!("{ZONE}|endpoint:{ENDPOINT}"));
 
     // A pinned zone keeps its pin when refused.
     PinStore::at_root(dir.path())

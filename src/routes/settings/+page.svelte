@@ -380,7 +380,13 @@
         `or signed out here, press Use it here after unlocking to start publishing.`;
     } catch (err) {
       const prompt = promptFromError(err);
-      if (prompt) {
+      if (prompt && $activeIdentity?.username !== asked.username) {
+        // About the identity the page has since left; showing it here
+        // would ask the user to trust a node for the wrong account.
+        registerError =
+          `Registering ${asked.username} needs your OK about its node. ` +
+          `Open ${asked.username} again to see it.`;
+      } else if (prompt) {
         operatorPrompt = prompt;
       } else {
         registerError = isCommandError(err) ? err.message : String(err);

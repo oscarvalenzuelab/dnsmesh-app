@@ -113,12 +113,14 @@ pub fn judge(
     };
 
     let trust_token = match status {
-        // The key and the address: approving one address must not approve
-        // every other address the same new key claims.
-        OperatorStatus::Changed => {
-            format!("spk:{}@{endpoint}", offered.as_deref().unwrap_or_default())
-        }
-        OperatorStatus::Unverified => format!("endpoint:{endpoint}"),
+        // Zone, key and address: a yes read about one of them is not a yes
+        // for another address the same key claims, nor for another zone
+        // offered the same node.
+        OperatorStatus::Changed => format!(
+            "{zone}|spk:{}|{endpoint}",
+            offered.as_deref().unwrap_or_default()
+        ),
+        OperatorStatus::Unverified => format!("{zone}|endpoint:{endpoint}"),
         OperatorStatus::New | OperatorStatus::Same => String::new(),
     };
 
@@ -171,10 +173,10 @@ pub fn consent_sentence(check: &OperatorCheck) -> Option<String> {
     match check.status {
         OperatorStatus::New | OperatorStatus::Same => None,
         OperatorStatus::Changed => Some(format!(
-            "The node at {} is signed by a different operator key than the one \
-             this app signed up with on {} before. That happens when an operator \
-             replaces its key, and also when someone answers DNS for {} in its \
-             place. Only go ahead if the operator told you the key changed.",
+            "The record that points to {} is signed by a different operator key \
+             than the one this app signed up with on {} before. That happens when \
+             an operator replaces its key, and also when someone answers DNS for {} \
+             in its place. Only go ahead if the operator told you the key changed.",
             check.endpoint, check.zone, check.zone
         )),
         OperatorStatus::Unverified => Some(format!(
@@ -298,7 +300,7 @@ mod tests {
         assert!(needs_consent(&c));
         assert!(!accepted(&c, None));
         assert!(
-            !accepted(&c, Some("spk:aa")),
+            !accepted(&c, Some(&c.trust_token.replace("spk:bb", "spk:aa"))),
             "the old key's token must not unlock the new one"
         );
         assert!(
@@ -346,6 +348,19 @@ mod tests {
         let other = judge("z", "https://third.example", Some(&p), &both);
         assert_eq!(other.status, OperatorStatus::Changed);
         assert!(!accepted(&other, Some(&first.trust_token)));
+    }
+
+    #[test]
+    fn a_token_for_one_zone_does_not_unlock_another() {
+        // Two identities on two zones can be offered the same address and
+        // the same new key; a yes read for one zone is not a yes for the other.
+        let p = pin(A, EP);
+        let one = judge("one.example", EP2, Some(&p), &[cand(EP2, B)]);
+        let two = judge("two.example", EP2, Some(&p), &[cand(EP2, B)]);
+        assert!(!accepted(&two, Some(&one.trust_token)));
+        let one = judge("one.example", EP2, None, &[]);
+        let two = judge("two.example", EP2, None, &[]);
+        assert!(!accepted(&two, Some(&one.trust_token)));
     }
 
     #[test]

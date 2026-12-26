@@ -38,7 +38,12 @@ export function promptFromCheck(check: OperatorCheck | null | undefined): Operat
   if (!check || typeof check.needs_consent !== "boolean") {
     return { message: UNREADABLE, trustToken: "" };
   }
-  if (check.needs_consent === false) return null;
+  // No consent only for the two verdicts that mean it; any other pairing
+  // is a contradiction, and a contradiction is not a pass.
+  if (check.needs_consent === false) {
+    if (check.status === "new" || check.status === "same") return null;
+    return { message: UNREADABLE, trustToken: "" };
+  }
   return {
     message: check.message || FALLBACK,
     trustToken: typeof check.trust_token === "string" ? check.trust_token : "",

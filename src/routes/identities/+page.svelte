@@ -398,9 +398,9 @@
   }
 
   // Set when the picked node is not vouched for by the operator this app
-  // remembers for the zone. `createTrust` is the token the user accepted;
-  // it is cleared each time the node step is left, so it only ever names
-  // the node on screen when they said yes.
+  // remembers for the zone. `createTrust` is the token the user accepted.
+  // It is cleared whenever the node is checked again or the user goes back
+  // to the node step, so it only ever names the node they said yes to.
   let operatorPrompt = $state<OperatorPrompt | null>(null);
   let createTrust = $state<string>("");
   let operatorChecking = $state<boolean>(false);
