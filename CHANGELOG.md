@@ -15,6 +15,15 @@ breaking wire-format changes there will be reflected here.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.28] - 2026-12-25
+
+### Security
+
+- The app now remembers which operator key runs a zone the first time
+  you sign up there. If a later sign-up points at a node that key does
+  not vouch for, the app stops before contacting it and asks you first.
+  Saying yes covers that one node only. (#110)
+
 ## [0.1.0-alpha.27] - 2026-12-25
 
 ### Added
